@@ -3,6 +3,15 @@ use thiserror::Error;
 
 pub const TERM_START: &str = "2026-12-21";
 pub const TERM_END: &str = "2027-03-08";
+pub const EMERGENCY_BYPASS_PHRASE: &str =
+    "I confirm emergency blocker bypass for today's study session";
+pub const A36_REQUIRED_ALLOWLIST: [&str; 4] = [
+    "emergency_calls",
+    "phone_sms",
+    "alarms",
+    "camera_timelapse",
+];
+pub const LAN_ATTACHMENT_MAX_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum AppError {
@@ -433,14 +442,155 @@ pub struct ExportResult {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum StubStatus {
-    NotImplemented,
+pub enum BlockerPhase {
+    Idle,
+    SoftWarning,
+    HardCutoff,
+    UnlockedDone,
+    Bypassed,
+    OffDay,
+}
+
+impl BlockerPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "IDLE",
+            Self::SoftWarning => "SOFT_WARNING",
+            Self::HardCutoff => "HARD_CUTOFF",
+            Self::UnlockedDone => "UNLOCKED_DONE",
+            Self::Bypassed => "BYPASSED",
+            Self::OffDay => "OFF_DAY",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StubResponse {
-    pub phase: u8,
-    pub feature: String,
-    pub status: StubStatus,
-    pub message: String,
+pub struct BlockerConfig {
+    pub enabled: bool,
+    pub dry_run: bool,
+    pub soft_warning_time: String,
+    pub deadline_time: String,
+    pub blocked_processes: Vec<String>,
+    pub allowed_processes: Vec<String>,
+    pub hosts_block_enabled: bool,
+    pub blocked_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerConfigInput {
+    pub enabled: bool,
+    pub dry_run: bool,
+    pub soft_warning_time: String,
+    pub deadline_time: String,
+    pub blocked_processes: Vec<String>,
+    pub allowed_processes: Vec<String>,
+    pub hosts_block_enabled: bool,
+    pub blocked_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BlockerArmPayload {
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerStatus {
+    pub armed: bool,
+    pub phase: BlockerPhase,
+    pub lock_active: bool,
+    pub dry_run: bool,
+    pub date: String,
+    pub soft_warning_time: String,
+    pub deadline_time: String,
+    pub evaluated_at: String,
+    pub deadline_triggered: bool,
+    pub bypass_used: bool,
+    pub would_block_processes: Vec<String>,
+    pub blocked_actions_taken: Vec<String>,
+    pub hosts_elevation_required: bool,
+    pub hosts_block_active: bool,
+    pub config: BlockerConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerBypassPayload {
+    pub confirmation_phrase: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerBypassAuditEntry {
+    pub id: i64,
+    pub date: String,
+    pub confirmation_phrase: String,
+    pub reason: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockerBypassResult {
+    pub session: SessionRecord,
+    pub audit_entry: BlockerBypassAuditEntry,
+    pub blocker_status: BlockerStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanSyncConfig {
+    pub enabled: bool,
+    pub bind_port: u16,
+    pub pairing_token: String,
+    pub device_name: String,
+    pub last_heartbeat_at: String,
+    pub last_client_ip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LanSyncStartPayload {
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanInboxItem {
+    pub id: i64,
+    pub date: String,
+    pub filename: String,
+    pub stored_path: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub source_device: String,
+    pub received_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanSyncStatus {
+    pub running: bool,
+    pub local_ip: String,
+    pub port: u16,
+    pub base_url: String,
+    pub pairing_token: String,
+    pub pairing_payload_json: String,
+    pub device_name: String,
+    pub connected: bool,
+    pub last_heartbeat_at: String,
+    pub last_client_ip: String,
+    pub allowlist: Vec<String>,
+    pub inbox_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanSyncStatePayload {
+    pub date: String,
+    pub course: String,
+    pub mode: SessionMode,
+    pub status: SessionStatus,
+    pub deadline_time: String,
+    pub soft_warning_time: String,
+    pub lock_active: bool,
+    pub allowlist: Vec<String>,
+    pub device_target: String,
+    pub offline_fallback_policy: String,
+    pub synced_at: String,
 }

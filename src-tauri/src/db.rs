@@ -5,14 +5,17 @@ use std::time::Duration;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
+use crate::blocker;
 use crate::models::{
     AiProviderConfig, AiProviderConfigInput, AiProviderKind, AiVerdict, AppError, AttachedImage,
-    BookmarkInfo, ReportSyntax, ScheduleEntry, SessionMode, SessionRecord, SessionStatus,
+    BlockerBypassAuditEntry, BlockerConfig, BlockerConfigInput, BookmarkInfo, LanInboxItem,
+    LanSyncConfig, ReportSyntax, ScheduleEntry, SessionMode, SessionRecord, SessionStatus,
 };
 
 pub const MIGRATION_001_SQL: &str = include_str!("../migrations/001_init_sessions.sql");
 pub const MIGRATION_002_SQL: &str = include_str!("../migrations/002_settings.sql");
 pub const MIGRATION_003_SQL: &str = include_str!("../migrations/003_ai_provider_config.sql");
+pub const MIGRATION_004_SQL: &str = include_str!("../migrations/004_sync_blocker.sql");
 
 const MIN_PROVIDER_TIMEOUT_MS: i64 = 250;
 const MAX_PROVIDER_TIMEOUT_MS: i64 = 120_000;
@@ -46,12 +49,13 @@ pub async fn init_pool(db_path: &Path) -> Result<SqlitePool, AppError> {
     Ok(pool)
 }
 
-/// Applies the idempotent DDL from migrations 001, 002, and 003 directly
+/// Applies the idempotent DDL from migrations 001, 002, 003, and 004 directly
 /// without touching `_sqlx_migrations`, so tauri-plugin-sql's migrator runs cleanly too.
 pub async fn apply_schema(pool: &SqlitePool) -> Result<(), AppError> {
     execute_sql_script(pool, MIGRATION_001_SQL).await?;
     execute_sql_script(pool, MIGRATION_002_SQL).await?;
     execute_sql_script(pool, MIGRATION_003_SQL).await?;
+    execute_sql_script(pool, MIGRATION_004_SQL).await?;
     Ok(())
 }
 
@@ -500,4 +504,371 @@ pub async fn save_feynman_input_state(
     get_session_by_date(pool, date)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
+}
+
+pub async fn set_session_deadline_triggered(
+    pool: &SqlitePool,
+    date: &str,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE sessions SET deadline_triggered = 1 WHERE date = ?1")
+        .bind(date)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_session_bypass_used(pool: &SqlitePool, date: &str) -> Result<(), AppError> {
+    sqlx::query("UPDATE sessions SET bypass_used = 1 WHERE date = ?1")
+        .bind(date)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn clean_string_list(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut cleaned = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            cleaned.push(trimmed.to_string());
+        }
+    }
+    cleaned
+}
+
+pub async fn get_blocker_config(pool: &SqlitePool) -> Result<BlockerConfig, AppError> {
+    let row = sqlx::query(
+        "SELECT enabled, dry_run, soft_warning_time, deadline_time,
+                blocked_processes, allowed_processes, hosts_block_enabled, blocked_domains
+         FROM blocker_config
+         WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("blocker_config row (id = 1) not found".to_string()))?;
+
+    let enabled_int: i64 = row.try_get("enabled")?;
+    let dry_run_int: i64 = row.try_get("dry_run")?;
+    let hosts_enabled_int: i64 = row.try_get("hosts_block_enabled")?;
+    let blocked_raw: String = row.try_get("blocked_processes")?;
+    let allowed_raw: String = row.try_get("allowed_processes")?;
+    let domains_raw: String = row.try_get("blocked_domains")?;
+
+    Ok(BlockerConfig {
+        enabled: enabled_int != 0,
+        dry_run: dry_run_int != 0,
+        soft_warning_time: row.try_get("soft_warning_time")?,
+        deadline_time: row.try_get("deadline_time")?,
+        blocked_processes: serde_json::from_str(&blocked_raw)?,
+        allowed_processes: serde_json::from_str(&allowed_raw)?,
+        hosts_block_enabled: hosts_enabled_int != 0,
+        blocked_domains: serde_json::from_str(&domains_raw)?,
+    })
+}
+
+pub async fn update_blocker_config(
+    pool: &SqlitePool,
+    input: &BlockerConfigInput,
+) -> Result<BlockerConfig, AppError> {
+    let soft_warning = input.soft_warning_time.trim();
+    let deadline = input.deadline_time.trim();
+
+    if !blocker::is_valid_hhmm(soft_warning) {
+        return Err(AppError::Validation(format!(
+            "invalid soft_warning_time '{soft_warning}': expected HH:MM (00:00..23:59)"
+        )));
+    }
+    if !blocker::is_valid_hhmm(deadline) {
+        return Err(AppError::Validation(format!(
+            "invalid deadline_time '{deadline}': expected HH:MM (00:00..23:59)"
+        )));
+    }
+    if soft_warning > deadline {
+        return Err(AppError::Validation(format!(
+            "soft_warning_time ({soft_warning}) must not be later than deadline_time ({deadline})"
+        )));
+    }
+
+    let blocked_processes = clean_string_list(&input.blocked_processes);
+    let allowed_processes = clean_string_list(&input.allowed_processes);
+    let blocked_domains = clean_string_list(&input.blocked_domains);
+
+    if blocked_processes.is_empty() {
+        return Err(AppError::Validation(
+            "blocked_processes must contain at least one process name".to_string(),
+        ));
+    }
+    if allowed_processes.is_empty() {
+        return Err(AppError::Validation(
+            "allowed_processes must contain at least one process name".to_string(),
+        ));
+    }
+
+    let blocked_json = serde_json::to_string(&blocked_processes)?;
+    let allowed_json = serde_json::to_string(&allowed_processes)?;
+    let domains_json = serde_json::to_string(&blocked_domains)?;
+
+    sqlx::query(
+        "UPDATE blocker_config
+         SET enabled = ?1,
+             dry_run = ?2,
+             soft_warning_time = ?3,
+             deadline_time = ?4,
+             blocked_processes = ?5,
+             allowed_processes = ?6,
+             hosts_block_enabled = ?7,
+             blocked_domains = ?8
+         WHERE id = 1",
+    )
+    .bind(if input.enabled { 1_i64 } else { 0_i64 })
+    .bind(if input.dry_run { 1_i64 } else { 0_i64 })
+    .bind(soft_warning)
+    .bind(deadline)
+    .bind(&blocked_json)
+    .bind(&allowed_json)
+    .bind(if input.hosts_block_enabled {
+        1_i64
+    } else {
+        0_i64
+    })
+    .bind(&domains_json)
+    .execute(pool)
+    .await?;
+
+    get_blocker_config(pool).await
+}
+
+pub async fn insert_blocker_bypass_audit(
+    pool: &SqlitePool,
+    date: &str,
+    confirmation_phrase: &str,
+    reason: &str,
+    created_at: &str,
+) -> Result<BlockerBypassAuditEntry, AppError> {
+    let result = sqlx::query(
+        "INSERT INTO blocker_bypass_audit (date, confirmation_phrase, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+    )
+    .bind(date)
+    .bind(confirmation_phrase)
+    .bind(reason)
+    .bind(created_at)
+    .execute(pool)
+    .await?;
+
+    let id = result.last_insert_rowid();
+    Ok(BlockerBypassAuditEntry {
+        id,
+        date: date.to_string(),
+        confirmation_phrase: confirmation_phrase.to_string(),
+        reason: reason.to_string(),
+        created_at: created_at.to_string(),
+    })
+}
+
+pub async fn get_blocker_bypass_audit_log(
+    pool: &SqlitePool,
+) -> Result<Vec<BlockerBypassAuditEntry>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id, date, confirmation_phrase, reason, created_at
+         FROM blocker_bypass_audit
+         ORDER BY created_at DESC, id DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        entries.push(BlockerBypassAuditEntry {
+            id: row.try_get("id")?,
+            date: row.try_get("date")?,
+            confirmation_phrase: row.try_get("confirmation_phrase")?,
+            reason: row
+                .try_get::<Option<String>, _>("reason")?
+                .unwrap_or_default(),
+            created_at: row.try_get("created_at")?,
+        });
+    }
+    Ok(entries)
+}
+
+pub async fn has_blocker_bypass_for_date(pool: &SqlitePool, date: &str) -> Result<bool, AppError> {
+    let row = sqlx::query("SELECT 1 FROM blocker_bypass_audit WHERE date = ?1 LIMIT 1")
+        .bind(date)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.is_some())
+}
+
+pub async fn get_lan_sync_config(pool: &SqlitePool) -> Result<LanSyncConfig, AppError> {
+    let row = sqlx::query(
+        "SELECT enabled, bind_port, pairing_token, device_name, last_heartbeat_at, last_client_ip
+         FROM lan_sync_config
+         WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("lan_sync_config row (id = 1) not found".to_string()))?;
+
+    let enabled_int: i64 = row.try_get("enabled")?;
+    let port_int: i64 = row.try_get("bind_port")?;
+    let bind_port = u16::try_from(port_int)
+        .map_err(|_| AppError::Validation(format!("invalid stored bind_port: {port_int}")))?;
+
+    Ok(LanSyncConfig {
+        enabled: enabled_int != 0,
+        bind_port,
+        pairing_token: row
+            .try_get::<Option<String>, _>("pairing_token")?
+            .unwrap_or_default(),
+        device_name: row
+            .try_get::<Option<String>, _>("device_name")?
+            .unwrap_or_else(|| "Samsung Galaxy A36".to_string()),
+        last_heartbeat_at: row
+            .try_get::<Option<String>, _>("last_heartbeat_at")?
+            .unwrap_or_default(),
+        last_client_ip: row
+            .try_get::<Option<String>, _>("last_client_ip")?
+            .unwrap_or_default(),
+    })
+}
+
+pub async fn update_lan_sync_config(
+    pool: &SqlitePool,
+    enabled: bool,
+    bind_port: u16,
+    pairing_token: &str,
+    device_name: &str,
+) -> Result<LanSyncConfig, AppError> {
+    let clean_device = {
+        let trimmed = device_name.trim();
+        if trimmed.is_empty() {
+            "Samsung Galaxy A36"
+        } else {
+            trimmed
+        }
+    };
+
+    sqlx::query(
+        "UPDATE lan_sync_config
+         SET enabled = ?1,
+             bind_port = ?2,
+             pairing_token = ?3,
+             device_name = ?4
+         WHERE id = 1",
+    )
+    .bind(if enabled { 1_i64 } else { 0_i64 })
+    .bind(i64::from(bind_port))
+    .bind(pairing_token.trim())
+    .bind(clean_device)
+    .execute(pool)
+    .await?;
+
+    get_lan_sync_config(pool).await
+}
+
+pub async fn record_lan_heartbeat(
+    pool: &SqlitePool,
+    client_ip: &str,
+    device_name: Option<&str>,
+    timestamp: &str,
+) -> Result<LanSyncConfig, AppError> {
+    if let Some(name) = device_name.map(str::trim).filter(|s| !s.is_empty()) {
+        sqlx::query(
+            "UPDATE lan_sync_config
+             SET last_heartbeat_at = ?1,
+                 last_client_ip = ?2,
+                 device_name = ?3
+             WHERE id = 1",
+        )
+        .bind(timestamp)
+        .bind(client_ip)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            "UPDATE lan_sync_config
+             SET last_heartbeat_at = ?1,
+                 last_client_ip = ?2
+             WHERE id = 1",
+        )
+        .bind(timestamp)
+        .bind(client_ip)
+        .execute(pool)
+        .await?;
+    }
+
+    get_lan_sync_config(pool).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn insert_lan_inbox_item(
+    pool: &SqlitePool,
+    date: &str,
+    filename: &str,
+    stored_path: &str,
+    mime_type: &str,
+    size_bytes: i64,
+    source_device: &str,
+    received_at: &str,
+) -> Result<LanInboxItem, AppError> {
+    let result = sqlx::query(
+        "INSERT INTO lan_sync_inbox (
+            date, filename, stored_path, mime_type, size_bytes, source_device, received_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(date)
+    .bind(filename)
+    .bind(stored_path)
+    .bind(mime_type)
+    .bind(size_bytes)
+    .bind(source_device)
+    .bind(received_at)
+    .execute(pool)
+    .await?;
+
+    let id = result.last_insert_rowid();
+    Ok(LanInboxItem {
+        id,
+        date: date.to_string(),
+        filename: filename.to_string(),
+        stored_path: stored_path.to_string(),
+        mime_type: mime_type.to_string(),
+        size_bytes,
+        source_device: source_device.to_string(),
+        received_at: received_at.to_string(),
+    })
+}
+
+pub async fn get_lan_inbox_items(pool: &SqlitePool) -> Result<Vec<LanInboxItem>, AppError> {
+    let rows = sqlx::query(
+        "SELECT id, date, filename, stored_path, mime_type, size_bytes, source_device, received_at
+         FROM lan_sync_inbox
+         ORDER BY id DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(LanInboxItem {
+            id: row.try_get("id")?,
+            date: row.try_get("date")?,
+            filename: row.try_get("filename")?,
+            stored_path: row.try_get("stored_path")?,
+            mime_type: row.try_get("mime_type")?,
+            size_bytes: row.try_get("size_bytes")?,
+            source_device: row
+                .try_get::<Option<String>, _>("source_device")?
+                .unwrap_or_else(|| "Samsung Galaxy A36".to_string()),
+            received_at: row.try_get("received_at")?,
+        });
+    }
+    Ok(items)
 }
