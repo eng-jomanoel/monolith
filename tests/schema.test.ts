@@ -11,8 +11,15 @@ import {
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SESSIONS_SQL_PATH = path.join(ROOT, "src-tauri", "migrations", "001_init_sessions.sql");
 const SETTINGS_SQL_PATH = path.join(ROOT, "src-tauri", "migrations", "002_settings.sql");
+const AI_CONFIG_SQL_PATH = path.join(
+  ROOT,
+  "src-tauri",
+  "migrations",
+  "003_ai_provider_config.sql",
+);
 const CONTRACT_TS_PATH = path.join(ROOT, "src", "types", "contract.ts");
-const CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE1_CONTRACT.md");
+const PHASE1_CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE1_CONTRACT.md");
+const PHASE2_CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE2_CONTRACT.md");
 
 interface ColumnDef {
   name: string;
@@ -169,9 +176,65 @@ describe("002_settings.sql schema and seeds", () => {
   });
 });
 
+describe("003_ai_provider_config.sql schema and seed", () => {
+  const sql = fs.readFileSync(AI_CONFIG_SQL_PATH, "utf8");
+  const columns = parseTableColumns(sql, "ai_provider_config");
+  const columnMap = new Map(columns.map((c) => [c.name, c]));
+
+  const expectedColumns: Array<{
+    name: string;
+    type: string;
+    primaryKey?: boolean;
+    notNull?: boolean;
+    defaultValue?: string | null;
+  }> = [
+    { name: "id", type: "INTEGER", primaryKey: true, defaultValue: null },
+    { name: "provider_kind", type: "TEXT", notNull: true, defaultValue: "'ollama'" },
+    {
+      name: "endpoint_url",
+      type: "TEXT",
+      notNull: true,
+      defaultValue: "'http://127.0.0.1:11434'",
+    },
+    {
+      name: "model",
+      type: "TEXT",
+      notNull: true,
+      defaultValue: "'qwen2.5:7b-instruct'",
+    },
+    { name: "timeout_ms", type: "INTEGER", notNull: true, defaultValue: "25000" },
+    { name: "api_key", type: "TEXT", notNull: true, defaultValue: "''" },
+    { name: "enabled", type: "INTEGER", notNull: true, defaultValue: "1" },
+  ];
+
+  it("defines exact ai_provider_config columns with CHECK (id = 1)", () => {
+    expect(columns.map((c) => c.name)).toEqual(expectedColumns.map((c) => c.name));
+    for (const exp of expectedColumns) {
+      const col = columnMap.get(exp.name);
+      expect(col, `Missing column ${exp.name}`).toBeDefined();
+      expect(col!.type, `Type mismatch for ${exp.name}`).toBe(exp.type);
+      expect(col!.primaryKey, `PRIMARY KEY mismatch for ${exp.name}`).toBe(
+        Boolean(exp.primaryKey),
+      );
+      expect(col!.notNull, `NOT NULL mismatch for ${exp.name}`).toBe(Boolean(exp.notNull));
+      expect(col!.defaultValue, `DEFAULT mismatch for ${exp.name}`).toBe(
+        exp.defaultValue ?? null,
+      );
+    }
+    expect(sql).toMatch(/CHECK\s*\(\s*id\s*=\s*1\s*\)/i);
+  });
+
+  it("seeds default row id = 1 idempotently with INSERT OR IGNORE", () => {
+    expect(sql).toMatch(
+      /INSERT\s+OR\s+IGNORE\s+INTO\s+ai_provider_config\s*\([\s\S]*?\)\s*VALUES\s*\(\s*1\s*,\s*'ollama'\s*,\s*'http:\/\/127\.0\.0\.1:11434'\s*,\s*'qwen2\.5:7b-instruct'\s*,\s*25000\s*,\s*''\s*,\s*1\s*\)\s*;/i,
+    );
+  });
+});
+
 describe("src/types/contract.ts parity with SQL migrations and contract doc", () => {
   const contractTs = fs.readFileSync(CONTRACT_TS_PATH, "utf8");
-  const contractMd = fs.readFileSync(CONTRACT_MD_PATH, "utf8");
+  const phase1ContractMd = fs.readFileSync(PHASE1_CONTRACT_MD_PATH, "utf8");
+  const phase2ContractMd = fs.readFileSync(PHASE2_CONTRACT_MD_PATH, "utf8");
   const sessionsSql = fs.readFileSync(SESSIONS_SQL_PATH, "utf8");
   const settingsSql = fs.readFileSync(SETTINGS_SQL_PATH, "utf8");
 
@@ -192,7 +255,19 @@ describe("src/types/contract.ts parity with SQL migrations and contract doc", ()
       "latex",
       "plain",
     ]);
-    expect(parseUnionLiterals(contractTs, "AiVerdict")).toEqual(["NOT_RUN"]);
+    expect(parseUnionLiterals(contractTs, "AiVerdict")).toEqual([
+      "NOT_RUN",
+      "PASS",
+      "RETRY",
+      "UNAVAILABLE",
+    ]);
+    expect(parseUnionLiterals(contractTs, "AiProviderKind")).toEqual([
+      "ollama",
+      "openai_compatible",
+      "deterministic_local",
+    ]);
+    expect(phase2ContractMd).toContain('"NOT_RUN" | "PASS" | "RETRY" | "UNAVAILABLE"');
+    expect(phase2ContractMd).toContain('"ollama" | "openai_compatible" | "deterministic_local"');
   });
 
   it("matches MODE_MINUTES and TERM_WINDOW", () => {
@@ -205,8 +280,8 @@ describe("src/types/contract.ts parity with SQL migrations and contract doc", ()
       start: "2026-12-21",
       end: "2027-03-08",
     });
-    expect(contractMd).toContain(`\`${TERM_WINDOW.start}\``);
-    expect(contractMd).toContain(`\`${TERM_WINDOW.end}\``);
+    expect(phase1ContractMd).toContain(`\`${TERM_WINDOW.start}\``);
+    expect(phase1ContractMd).toContain(`\`${TERM_WINDOW.end}\``);
   });
 
   it("matches DEFAULT_WEEKLY_SCHEDULE with 002_settings.sql seeds", () => {

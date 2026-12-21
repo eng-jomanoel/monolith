@@ -6,6 +6,7 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const PACKAGE_JSON_PATH = path.join(ROOT, "package.json");
 const CARGO_TOML_PATH = path.join(ROOT, "src-tauri", "Cargo.toml");
 const INDEX_HTML_PATH = path.join(ROOT, "index.html");
+const TAURI_CONF_PATH = path.join(ROOT, "src-tauri", "tauri.conf.json");
 const SRC_DIR = path.join(ROOT, "src");
 const RUST_SRC_DIR = path.join(ROOT, "src-tauri", "src");
 
@@ -78,6 +79,17 @@ describe("Hard negative constraints", () => {
     expect(html, "External <link href=http...> is forbidden").not.toMatch(
       /<link\b[^>]*\bhref\s*=\s*["']https?:\/\//i,
     );
+  });
+
+  it("src-tauri/tauri.conf.json preserves strict offline CSP", () => {
+    const conf = JSON.parse(fs.readFileSync(TAURI_CONF_PATH, "utf8")) as {
+      app?: { security?: { csp?: string | null } };
+    };
+    const csp = conf.app?.security?.csp ?? "";
+    expect(csp, "CSP must be configured").toBeTruthy();
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).not.toMatch(/unsafe-eval/i);
+    expect(csp).not.toMatch(/https?:\/\//i);
   });
 
   it("code and UI copy contain zero forbidden terms", () => {
