@@ -1,6 +1,11 @@
 import type { ExportResult, SessionRecord } from "../types/contract";
 import { formatTimestamp } from "../utils/date";
 import { escapeHtml, formatFileSize } from "../utils/html";
+import {
+  copyTextToClipboard,
+  parseFeynmanFeedback,
+  renderVerdictPill,
+} from "./feynmanGatePanel";
 import { openImageLightbox } from "./lightbox";
 import { renderReportMarkup } from "./reportPanel";
 
@@ -108,11 +113,108 @@ export class ArchiveTabComponent {
     `;
   }
 
+  private renderFeynmanSection(session: SessionRecord): string {
+    const parsed = parseFeynmanFeedback(session.ai_feedback);
+    const hasOverride = session.bypass_used === 1;
+    const hasRawFeedback = session.ai_feedback.trim().length > 0;
+
+    if (session.ai_verdict === "NOT_RUN" && !hasRawFeedback && !hasOverride) {
+      return "";
+    }
+
+    const overridePill = hasOverride ? `<span class="override-pill">OVERRIDE</span>` : "";
+
+    const metaParts: string[] = [];
+    if (parsed) {
+      if (parsed.provider_kind) metaParts.push(`Provider: ${escapeHtml(parsed.provider_kind)}`);
+      if (parsed.model) metaParts.push(`Model: ${escapeHtml(parsed.model)}`);
+      if (parsed.attempt_number > 0) metaParts.push(`Attempt: ${parsed.attempt_number}`);
+      if (parsed.evaluated_at) {
+        metaParts.push(`At: ${escapeHtml(formatTimestamp(parsed.evaluated_at))}`);
+      }
+    }
+
+    const summaryHtml = parsed?.summary.trim()
+      ? `<p class="feynman-summary">${escapeHtml(parsed.summary)}</p>`
+      : !parsed && hasRawFeedback
+        ? `<p class="feynman-summary">${escapeHtml(session.ai_feedback.trim())}</p>`
+        : "";
+
+    const fallbackHtml =
+      parsed?.fallback_reason && parsed.fallback_reason.trim()
+        ? `<div class="feynman-callout fallback-box">
+            <div class="feynman-callout-title">Fallback Reason</div>
+            <p class="feynman-summary">${escapeHtml(parsed.fallback_reason)}</p>
+          </div>`
+        : "";
+
+    const missingHtml =
+      parsed && parsed.missing_points.length > 0
+        ? `<div class="feynman-callout-title">Missing Points</div>
+           <ul class="feynman-list">${parsed.missing_points.map((pt) => `<li>${escapeHtml(pt)}</li>`).join("")}</ul>`
+        : "";
+
+    const syntaxHtml =
+      parsed && parsed.syntax_notes.length > 0
+        ? `<div class="feynman-callout syntax-notes-box">
+            <div class="feynman-callout-title">Syntax Notes (Non-blocking)</div>
+            <ul class="feynman-list">${parsed.syntax_notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("")}</ul>
+          </div>`
+        : "";
+
+    const overrideReasonText = parsed?.override_reason?.trim() ?? "";
+    const overrideHtml =
+      hasOverride || overrideReasonText
+        ? `<div class="archive-meta-row">
+            <span>Override: <strong>${hasOverride ? "Manual override used" : "None"}</strong></span>
+            ${overrideReasonText ? `<span>Reason: <strong>${escapeHtml(overrideReasonText)}</strong></span>` : ""}
+          </div>`
+        : "";
+
+    const igDraft = parsed?.ig_draft_line?.trim() ?? "";
+    const igDraftHtml = igDraft
+      ? `<div class="feynman-callout ig-draft-card">
+          <div class="ig-draft-header">
+            <span class="ig-draft-title">@eng.jomanoel Draft Line</span>
+            <div class="ig-draft-actions">
+              <span class="ig-copy-feedback hidden" data-role="archive-copy-feedback" role="status"></span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-action="archive-copy-draft"
+                data-date="${escapeHtml(session.date)}"
+              >Copy Draft</button>
+            </div>
+          </div>
+          <pre class="ig-draft-text">${escapeHtml(igDraft)}</pre>
+        </div>`
+      : "";
+
+    return `
+      <div class="archive-feynman-section">
+        <div class="archive-meta-row">
+          <span>AI Gate:</span>
+          ${renderVerdictPill(session.ai_verdict)}
+          ${overridePill}
+          ${metaParts.length > 0 ? `<span>${metaParts.join(" · ")}</span>` : ""}
+        </div>
+        ${summaryHtml}
+        ${fallbackHtml}
+        ${missingHtml}
+        ${syntaxHtml}
+        ${overrideHtml}
+        ${igDraftHtml}
+      </div>
+    `;
+  }
+
   private renderSessionRow(session: SessionRecord): string {
     const statusCls = `status-${session.status.toLowerCase()}`;
     const pointerText = session.next_problem_pointer.trim()
       ? escapeHtml(session.next_problem_pointer)
       : "<em>None</em>";
+    const overridePill =
+      session.bypass_used === 1 ? `<span class="override-pill">OVERRIDE</span>` : "";
 
     const imagesHtml =
       session.attached_images.length > 0
@@ -158,6 +260,8 @@ export class ArchiveTabComponent {
             <span class="mono">${escapeHtml(session.date)}</span>
             <span class="course-code">${escapeHtml(session.course)}</span>
             <span class="status-pill ${statusCls}">${escapeHtml(session.status)}</span>
+            ${renderVerdictPill(session.ai_verdict)}
+            ${overridePill}
           </div>
           <div class="archive-summary-right">
             <span>${escapeHtml(session.mode)}</span>
@@ -171,6 +275,7 @@ export class ArchiveTabComponent {
             <span>Syntax: <strong>${escapeHtml(session.report_syntax)}</strong></span>
             <span>Attachments: <strong>${session.attached_images.length}</strong></span>
           </div>
+          ${this.renderFeynmanSection(session)}
           <div class="preview-pane">${renderReportMarkup(session.report_syntax, session.report_text)}</div>
           ${imagesHtml}
         </div>
@@ -242,6 +347,32 @@ export class ArchiveTabComponent {
       } finally {
         this.isExporting = false;
         this.render();
+      }
+      return;
+    }
+
+    if (action === "archive-copy-draft") {
+      const date = btn.dataset.date;
+      const session = this.sessions.find((s) => s.date === date);
+      const parsed = session ? parseFeynmanFeedback(session.ai_feedback) : null;
+      const draft = parsed?.ig_draft_line?.trim() ?? "";
+      if (!draft) return;
+
+      const ok = await copyTextToClipboard(draft);
+      if (!ok) {
+        this.callbacks.onError("Could not copy draft line to clipboard.");
+        return;
+      }
+      const feedbackEl = btn.parentElement?.querySelector<HTMLElement>(
+        "[data-role='archive-copy-feedback']",
+      );
+      if (feedbackEl) {
+        feedbackEl.textContent = "Copied";
+        feedbackEl.classList.remove("hidden");
+        window.setTimeout(() => {
+          feedbackEl.textContent = "";
+          feedbackEl.classList.add("hidden");
+        }, 2000);
       }
       return;
     }

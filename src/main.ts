@@ -1,21 +1,23 @@
 import "./styles/theme.css";
 import {
+  aiFeynmanGateRun,
+  deadlineBlockerArm,
   exportSessionsJson,
   exportSessionsMarkdown,
   formatIpcError,
+  getAiProviderConfig,
   getArchiveSessions,
   getTodayContext,
   getWeeklySchedule,
+  lanSyncStart,
   markSessionDone,
-  phase2RunFeynmanGate,
-  phase3CheckDeadlineBlocker,
-  phase3LanSyncStatus,
   readAttachmentDataUrl,
   removeSessionImage,
   saveSessionDraft,
   saveSessionImage,
   setSessionMode,
   startSession,
+  updateAiProviderConfig,
   updateSessionTimer,
   updateWeeklySchedule,
 } from "./api/ipc";
@@ -143,6 +145,24 @@ class StudyTrackerApp {
           throw err;
         }
       },
+      onRunFeynmanGate: async (payload) => {
+        try {
+          const result = await aiFeynmanGateRun(payload);
+          this.clearError();
+          this.applySessionUpdate(result.session);
+          if (result.feedback.verdict === "PASS") {
+            this.showInfo("Feynman Gate returned PASS. Ready to mark DONE.");
+          } else if (result.feedback.verdict === "UNAVAILABLE") {
+            this.showInfo(
+              "Feynman Gate unavailable — fallback checklist loaded. Manual override remains available.",
+            );
+          }
+          return result;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
       onMarkDone: async (payload) => {
         try {
           const updated = await markSessionDone(payload);
@@ -221,7 +241,6 @@ class StudyTrackerApp {
     });
 
     this.settingsPanel = new SettingsPanelComponent({
-      getTodayDate: () => this.context?.session.date ?? "",
       onLoadSchedule: async () => {
         try {
           return await getWeeklySchedule();
@@ -241,9 +260,27 @@ class StudyTrackerApp {
           throw err;
         }
       },
-      onCheckFeynmanGate: async (date) => {
+      onLoadAiProviderConfig: async () => {
         try {
-          return await phase2RunFeynmanGate(date);
+          return await getAiProviderConfig();
+        } catch (err: unknown) {
+          this.reportError(err);
+          return {
+            provider_kind: "ollama",
+            endpoint_url: "http://127.0.0.1:11434",
+            model: "qwen2.5:7b-instruct",
+            timeout_ms: 25000,
+            has_api_key: false,
+            api_key_preview: "",
+            enabled: true,
+          };
+        }
+      },
+      onSaveAiProviderConfig: async (config) => {
+        try {
+          const saved = await updateAiProviderConfig(config);
+          this.clearError();
+          return saved;
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
@@ -251,7 +288,7 @@ class StudyTrackerApp {
       },
       onCheckDeadlineBlocker: async () => {
         try {
-          return await phase3CheckDeadlineBlocker();
+          return await deadlineBlockerArm();
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
@@ -259,7 +296,7 @@ class StudyTrackerApp {
       },
       onCheckLanSyncStatus: async () => {
         try {
-          return await phase3LanSyncStatus();
+          return await lanSyncStart();
         } catch (err: unknown) {
           this.reportError(err);
           throw err;

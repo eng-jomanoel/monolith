@@ -1,7 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   IPC_COMMANDS,
+  type AiProviderConfigInput,
+  type AiProviderConfigView,
   type ExportResult,
+  type FeynmanGateResult,
+  type FeynmanGateRunPayload,
   type MarkDonePayload,
   type RemoveImagePayload,
   type SaveDraftPayload,
@@ -82,14 +86,24 @@ export function exportSessionsMarkdown(): Promise<ExportResult> {
   return invoke<ExportResult>(IPC_COMMANDS.exportSessionsMarkdown, {});
 }
 
-export function phase2RunFeynmanGate(date: string): Promise<StubResponse> {
-  return invoke<StubResponse>(IPC_COMMANDS.phase2RunFeynmanGate, { date });
+export function aiFeynmanGateRun(payload: FeynmanGateRunPayload): Promise<FeynmanGateResult> {
+  return invoke<FeynmanGateResult>(IPC_COMMANDS.aiFeynmanGateRun, { payload });
 }
 
-export function phase3CheckDeadlineBlocker(): Promise<StubResponse> {
-  return invoke<StubResponse>(IPC_COMMANDS.phase3CheckDeadlineBlocker, {});
+export function getAiProviderConfig(): Promise<AiProviderConfigView> {
+  return invoke<AiProviderConfigView>(IPC_COMMANDS.getAiProviderConfig, {});
 }
 
-export function phase3LanSyncStatus(): Promise<StubResponse> {
-  return invoke<StubResponse>(IPC_COMMANDS.phase3LanSyncStatus, {});
+export function updateAiProviderConfig(
+  config: AiProviderConfigInput,
+): Promise<AiProviderConfigView> {
+  return invoke<AiProviderConfigView>(IPC_COMMANDS.updateAiProviderConfig, { config });
+}
+
+export function deadlineBlockerArm(): Promise<StubResponse> {
+  return invoke<StubResponse>(IPC_COMMANDS.deadlineBlockerArm, {});
+}
+
+export function lanSyncStart(): Promise<StubResponse> {
+  return invoke<StubResponse>(IPC_COMMANDS.lanSyncStart, {});
 }
