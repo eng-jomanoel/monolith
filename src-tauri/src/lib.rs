@@ -1,6 +1,74 @@
+pub mod attachments;
+pub mod commands;
+pub mod db;
+pub mod engine;
+pub mod export;
+pub mod models;
+pub mod stubs;
+
+use tauri::Manager;
+use tauri_plugin_sql::{Migration, MigrationKind};
+
+use crate::commands::AppState;
+
+fn build_migrations() -> Vec<Migration> {
+    vec![
+        Migration {
+            version: 1,
+            description: "init_sessions",
+            sql: db::MIGRATION_001_SQL,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 2,
+            description: "settings",
+            sql: db::MIGRATION_002_SQL,
+            kind: MigrationKind::Up,
+        },
+    ]
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let sql_plugin = tauri_plugin_sql::Builder::default()
+        .add_migrations("sqlite:study_tracker.db", build_migrations())
+        .build();
+
     tauri::Builder::default()
+        .plugin(sql_plugin)
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            std::fs::create_dir_all(&config_dir)?;
+            let db_path = config_dir.join("study_tracker.db");
+
+            let app_data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&app_data_dir)?;
+
+            let pool = tauri::async_runtime::block_on(db::init_pool(&db_path))
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
+
+            app.manage(AppState::new(pool, app_data_dir));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_today_context,
+            commands::set_session_mode,
+            commands::start_session,
+            commands::update_session_timer,
+            commands::save_session_draft,
+            commands::mark_session_done,
+            commands::save_session_image,
+            commands::remove_session_image,
+            commands::read_attachment_data_url,
+            commands::get_archive_sessions,
+            commands::get_weekly_schedule,
+            commands::update_weekly_schedule,
+            commands::export_sessions_json,
+            commands::export_sessions_markdown,
+            commands::phase2_run_feynman_gate,
+            commands::phase3_check_deadline_blocker,
+            commands::phase3_lan_sync_status,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
