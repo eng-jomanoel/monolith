@@ -19,9 +19,8 @@ use ufpi_study_tracker_lib::feynman;
 use ufpi_study_tracker_lib::models::{
     AiProviderConfigInput, AiVerdict, AppError, AttachedImage, FeynmanGateFeedback,
     FeynmanGateRunPayload, FollowUpAnswer, MarkDonePayload, ReportSyntax, SaveImagePayload,
-    SessionMode, SessionStatus, StubStatus,
+    SessionMode, SessionStatus,
 };
-use ufpi_study_tracker_lib::stubs;
 
 fn d(s: &str) -> NaiveDate {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("valid test date")
@@ -686,25 +685,4 @@ async fn offline_closed_port_and_timeout_fallback_never_deadlock() {
             .is_some_and(|s| !s.trim().is_empty())
     );
     assert_eq!(timeout_res.feedback.ig_draft_line, None);
-}
-
-#[test]
-fn phase3_stubs_remain_not_implemented() {
-    let blocker = stubs::deadline_blocker_arm();
-    assert_eq!(blocker.phase, 3);
-    assert!(
-        blocker.feature.contains("deadline_blocker"),
-        "unexpected blocker feature: {}",
-        blocker.feature
-    );
-    assert_eq!(blocker.status, StubStatus::NotImplemented);
-
-    let lan = stubs::lan_sync_start();
-    assert_eq!(lan.phase, 3);
-    assert!(
-        lan.feature.contains("lan_sync"),
-        "unexpected lan sync feature: {}",
-        lan.feature
-    );
-    assert_eq!(lan.status, StubStatus::NotImplemented);
 }

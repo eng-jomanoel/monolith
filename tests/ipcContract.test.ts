@@ -4,18 +4,18 @@ import { describe, expect, it } from "vitest";
 import { IPC_COMMANDS } from "../src/types/contract";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE2_CONTRACT.md");
+const CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE3_CONTRACT.md");
 const COMMANDS_RS_PATH = path.join(ROOT, "src-tauri", "src", "commands.rs");
 const LIB_RS_PATH = path.join(ROOT, "src-tauri", "src", "lib.rs");
 const IPC_TS_PATH = path.join(ROOT, "src", "api", "ipc.ts");
 
 function parseContractIpcCommands(markdown: string): string[] {
   const sectionMatch = markdown.match(
-    /##\s+7\.\s+Exact IPC Contract\s*\(19 Commands\)[\s\S]*?(?=\n###\s+|\n##\s+|$)/,
+    /##\s+6\.\s+Exact IPC Contract\s*\(27 Commands\)[\s\S]*?(?=\n###\s+|\n##\s+|$)/,
   );
   if (!sectionMatch) {
     throw new Error(
-      "Could not locate '## 7. Exact IPC Contract (19 Commands)' in docs/PHASE2_CONTRACT.md",
+      "Could not locate '## 6. Exact IPC Contract (27 Commands)' in docs/PHASE3_CONTRACT.md",
     );
   }
   const commands: string[] = [];
@@ -55,27 +55,27 @@ function parseGenerateHandlerCommands(libSource: string): string[] {
 }
 
 const contractCommands = parseContractIpcCommands(fs.readFileSync(CONTRACT_MD_PATH, "utf8"));
-const hasPhase2CommandsRs =
+const hasPhase3CommandsRs =
   fs.existsSync(COMMANDS_RS_PATH) &&
-  fs.readFileSync(COMMANDS_RS_PATH, "utf8").includes("ai_feynman_gate_run");
-const hasPhase2IpcTs =
-  fs.existsSync(IPC_TS_PATH) && fs.readFileSync(IPC_TS_PATH, "utf8").includes("aiFeynmanGateRun");
+  fs.readFileSync(COMMANDS_RS_PATH, "utf8").includes("deadline_blocker_audit_log");
+const hasPhase3IpcTs =
+  fs.existsSync(IPC_TS_PATH) && fs.readFileSync(IPC_TS_PATH, "utf8").includes("lanSyncInboxList");
 
-describe("IPC contract definition parity (Phase 2 — 19 commands)", () => {
-  it("defines exactly 19 unique IPC commands matching docs/PHASE2_CONTRACT.md", () => {
+describe("IPC contract definition parity (Phase 3 — 27 commands)", () => {
+  it("defines exactly 27 unique IPC commands matching docs/PHASE3_CONTRACT.md", () => {
     const tsValues = Object.values(IPC_COMMANDS);
-    expect(contractCommands).toHaveLength(19);
-    expect(tsValues).toHaveLength(19);
-    expect(new Set(contractCommands).size).toBe(19);
-    expect(new Set(tsValues).size).toBe(19);
+    expect(contractCommands).toHaveLength(27);
+    expect(tsValues).toHaveLength(27);
+    expect(new Set(contractCommands).size).toBe(27);
+    expect(new Set(tsValues).size).toBe(27);
     expect(tsValues).toEqual(contractCommands);
   });
 });
 
-describe.skipIf(!hasPhase2CommandsRs)(
+describe.skipIf(!hasPhase3CommandsRs)(
   "Rust backend IPC parity (src-tauri/src/commands.rs)",
   () => {
-    it("implements all 19 contract commands with #[tauri::command]", () => {
+    it("implements all 27 contract commands with #[tauri::command]", () => {
       const commandsRs = fs.readFileSync(COMMANDS_RS_PATH, "utf8");
       const implemented = parseRustTauriCommands(commandsRs);
       const implementedSet = new Set(implemented);
@@ -87,7 +87,7 @@ describe.skipIf(!hasPhase2CommandsRs)(
       ).toEqual([]);
     });
 
-    it("registers all 19 contract commands in tauri::generate_handler![] in lib.rs", () => {
+    it("registers all 27 contract commands in tauri::generate_handler![] in lib.rs", () => {
       expect(fs.existsSync(LIB_RS_PATH), "src-tauri/src/lib.rs must exist").toBe(true);
       const libRs = fs.readFileSync(LIB_RS_PATH, "utf8");
       const registered = parseGenerateHandlerCommands(libRs);
@@ -105,16 +105,16 @@ describe.skipIf(!hasPhase2CommandsRs)(
         `Unexpected commands in tauri::generate_handler![]: ${extra.join(", ")}`,
       ).toEqual([]);
 
-      expect(registered).toHaveLength(19);
+      expect(registered).toHaveLength(27);
     });
   },
 );
 
-describe.skipIf(!hasPhase2IpcTs)("Frontend IPC wrapper parity (src/api/ipc.ts)", () => {
+describe.skipIf(!hasPhase3IpcTs)("Frontend IPC wrapper parity (src/api/ipc.ts)", () => {
   it("references every IPC_COMMANDS.<key> entry in src/api/ipc.ts", () => {
     const ipcTs = fs.readFileSync(IPC_TS_PATH, "utf8");
     const keys = Object.keys(IPC_COMMANDS) as Array<keyof typeof IPC_COMMANDS>;
-    expect(keys).toHaveLength(19);
+    expect(keys).toHaveLength(27);
 
     const missing = keys.filter((key) => !new RegExp(`\\bIPC_COMMANDS\\.${key}\\b`).test(ipcTs));
     expect(

@@ -28,6 +28,10 @@ const FORBIDDEN_TERM_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> =
   { label: "guilt", regex: /\bguilt\b/i },
   { label: "shame", regex: /\bshame\b/i },
   { label: "lazy", regex: /\blazy\b/i },
+  { label: "windows 11", regex: /\bwindows\s*11\b/i },
+  { label: "win11", regex: /\bwin11\b/i },
+  { label: "DWMWA_SYSTEMBACKDROP_TYPE", regex: /\bDWMWA_SYSTEMBACKDROP_TYPE\b/i },
+  { label: "backdrop mica", regex: /backdrop.*mica/i },
 ];
 
 function collectFiles(dir: string, predicate: (filePath: string) => boolean): string[] {
