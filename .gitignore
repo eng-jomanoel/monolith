@@ -1,0 +1,14 @@
+# Dependencies & Build
+node_modules/
+dist/
+src-tauri/target/
+
+# SQLite local files
+*.db
+*.db-wal
+*.db-shm
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
