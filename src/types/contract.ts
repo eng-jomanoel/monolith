@@ -1,11 +1,18 @@
-// Locked Phase 2 contract shared by Rust backend (r2), UI (u2), and verification (q2).
-// Do not edit in lane branches. Coordinate changes through docs/PHASE2_CONTRACT.md.
+// Locked Phase 3 contract shared by Rust backend (r3), UI (u3), and verification (q3).
+// Do not edit in lane branches. Coordinate changes through docs/PHASE3_CONTRACT.md.
 
 export type SessionStatus = "PENDING" | "IN_PROGRESS" | "DONE" | "SKIPPED";
 export type SessionMode = "FULL" | "FLOOR" | "RE_ENTRY";
 export type ReportSyntax = "typst" | "latex" | "plain";
 export type AiVerdict = "NOT_RUN" | "PASS" | "RETRY" | "UNAVAILABLE";
 export type AiProviderKind = "ollama" | "openai_compatible" | "deterministic_local";
+export type BlockerPhase =
+  | "IDLE"
+  | "SOFT_WARNING"
+  | "HARD_CUTOFF"
+  | "UNLOCKED_DONE"
+  | "BYPASSED"
+  | "OFF_DAY";
 
 export const TERM_WINDOW = {
   start: "2026-12-21",
@@ -17,6 +24,18 @@ export const MODE_MINUTES: Record<SessionMode, number> = {
   FLOOR: 15,
   RE_ENTRY: 15,
 } as const;
+
+export const EMERGENCY_BYPASS_PHRASE =
+  "I confirm emergency blocker bypass for today's study session" as const;
+
+export const A36_REQUIRED_ALLOWLIST = [
+  "emergency_calls",
+  "phone_sms",
+  "alarms",
+  "camera_timelapse",
+] as const;
+
+export const LAN_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 
 export const IPC_COMMANDS = {
   getTodayContext: "get_today_context",
@@ -37,7 +56,15 @@ export const IPC_COMMANDS = {
   getAiProviderConfig: "get_ai_provider_config",
   updateAiProviderConfig: "update_ai_provider_config",
   deadlineBlockerArm: "deadline_blocker_arm",
+  deadlineBlockerStatus: "deadline_blocker_status",
+  deadlineBlockerUpdateConfig: "deadline_blocker_update_config",
+  deadlineBlockerBypass: "deadline_blocker_bypass",
+  deadlineBlockerAuditLog: "deadline_blocker_audit_log",
   lanSyncStart: "lan_sync_start",
+  lanSyncStop: "lan_sync_stop",
+  lanSyncStatus: "lan_sync_status",
+  lanSyncRotateToken: "lan_sync_rotate_token",
+  lanSyncInboxList: "lan_sync_inbox_list",
 } as const;
 
 export type IpcCommandName = (typeof IPC_COMMANDS)[keyof typeof IPC_COMMANDS];
@@ -191,11 +218,111 @@ export interface AiProviderConfigInput {
   enabled: boolean;
 }
 
-export interface StubResponse {
-  phase: 2 | 3;
-  feature: string;
-  status: "NOT_IMPLEMENTED";
-  message: string;
+export interface BlockerConfig {
+  enabled: boolean;
+  dry_run: boolean;
+  soft_warning_time: string;
+  deadline_time: string;
+  blocked_processes: string[];
+  allowed_processes: string[];
+  hosts_block_enabled: boolean;
+  blocked_domains: string[];
+}
+
+export interface BlockerConfigInput {
+  enabled: boolean;
+  dry_run: boolean;
+  soft_warning_time: string;
+  deadline_time: string;
+  blocked_processes: string[];
+  allowed_processes: string[];
+  hosts_block_enabled: boolean;
+  blocked_domains: string[];
+}
+
+export interface BlockerArmPayload {
+  dry_run?: boolean;
+}
+
+export interface BlockerStatus {
+  armed: boolean;
+  phase: BlockerPhase;
+  lock_active: boolean;
+  dry_run: boolean;
+  date: string;
+  soft_warning_time: string;
+  deadline_time: string;
+  evaluated_at: string;
+  deadline_triggered: boolean;
+  bypass_used: boolean;
+  would_block_processes: string[];
+  blocked_actions_taken: string[];
+  hosts_elevation_required: boolean;
+  hosts_block_active: boolean;
+  config: BlockerConfig;
+}
+
+export interface BlockerBypassPayload {
+  confirmation_phrase: string;
+  reason?: string;
+}
+
+export interface BlockerBypassAuditEntry {
+  id: number;
+  date: string;
+  confirmation_phrase: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface BlockerBypassResult {
+  session: SessionRecord;
+  audit_entry: BlockerBypassAuditEntry;
+  blocker_status: BlockerStatus;
+}
+
+export interface LanSyncStartPayload {
+  port?: number;
+}
+
+export interface LanInboxItem {
+  id: number;
+  date: string;
+  filename: string;
+  stored_path: string;
+  mime_type: string;
+  size_bytes: number;
+  source_device: string;
+  received_at: string;
+}
+
+export interface LanSyncStatus {
+  running: boolean;
+  local_ip: string;
+  port: number;
+  base_url: string;
+  pairing_token: string;
+  pairing_payload_json: string;
+  device_name: string;
+  connected: boolean;
+  last_heartbeat_at: string;
+  last_client_ip: string;
+  allowlist: string[];
+  inbox_count: number;
+}
+
+export interface LanSyncStatePayload {
+  date: string;
+  course: string;
+  mode: SessionMode;
+  status: SessionStatus;
+  deadline_time: string;
+  soft_warning_time: string;
+  lock_active: boolean;
+  allowlist: string[];
+  device_target: string;
+  offline_fallback_policy: string;
+  synced_at: string;
 }
 
 export const DEFAULT_WEEKLY_SCHEDULE: readonly ScheduleEntry[] = [
