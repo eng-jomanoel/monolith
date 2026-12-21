@@ -11,9 +11,7 @@ use ufpi_study_tracker_lib::export;
 use ufpi_study_tracker_lib::models::{
     AiVerdict, AppError, ExportFormat, MarkDonePayload, RemoveImagePayload, ReportSyntax,
     SaveDraftPayload, SaveImagePayload, ScheduleEntry, SessionMode, SessionRecord, SessionStatus,
-    StubStatus,
 };
-use ufpi_study_tracker_lib::stubs;
 
 fn d(s: &str) -> NaiveDate {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").expect("valid test date")
@@ -147,6 +145,128 @@ async fn migration_idempotency_and_exact_14_sessions_columns() {
     assert!(
         second_insert.is_err(),
         "ai_provider_config CHECK (id = 1) must reject id = 2"
+    );
+
+    // Verify 004_sync_blocker.sql creates blocker/lan_sync tables and seeds id = 1 idempotently.
+    assert!(
+        !db::MIGRATION_004_SQL.trim().is_empty(),
+        "MIGRATION_004_SQL must be non-empty"
+    );
+
+    let blocker_rows = sqlx::query(
+        "SELECT id, enabled, dry_run, soft_warning_time, deadline_time, \
+         blocked_processes, allowed_processes, hosts_block_enabled, blocked_domains \
+         FROM blocker_config",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query blocker_config");
+    assert_eq!(
+        blocker_rows.len(),
+        1,
+        "blocker_config must contain exactly one seeded row after repeated apply_schema"
+    );
+    assert_eq!(blocker_rows[0].get::<i64, _>("id"), 1);
+    assert_eq!(blocker_rows[0].get::<i64, _>("enabled"), 1);
+    assert_eq!(blocker_rows[0].get::<i64, _>("dry_run"), 1);
+    assert_eq!(
+        blocker_rows[0].get::<String, _>("soft_warning_time"),
+        "19:00"
+    );
+    assert_eq!(blocker_rows[0].get::<String, _>("deadline_time"), "20:00");
+    assert_eq!(blocker_rows[0].get::<i64, _>("hosts_block_enabled"), 0);
+    let blocked_procs: Vec<String> =
+        serde_json::from_str(&blocker_rows[0].get::<String, _>("blocked_processes"))
+            .expect("parse blocked_processes JSON");
+    assert!(blocked_procs.contains(&"Discord.exe".to_string()));
+    assert!(blocked_procs.contains(&"Steam.exe".to_string()));
+    let allowed_procs: Vec<String> =
+        serde_json::from_str(&blocker_rows[0].get::<String, _>("allowed_processes"))
+            .expect("parse allowed_processes JSON");
+    assert!(allowed_procs.contains(&"ufpi-study-tracker.exe".to_string()));
+    assert!(allowed_procs.contains(&"Code.exe".to_string()));
+    let blocked_domains: Vec<String> =
+        serde_json::from_str(&blocker_rows[0].get::<String, _>("blocked_domains"))
+            .expect("parse blocked_domains JSON");
+    assert!(!blocked_domains.is_empty());
+
+    let second_blocker = sqlx::query(
+        "INSERT INTO blocker_config (id, enabled, dry_run, soft_warning_time, deadline_time, \
+         blocked_processes, allowed_processes, hosts_block_enabled, blocked_domains) \
+         VALUES (2, 1, 1, '19:00', '20:00', '[]', '[]', 0, '[]')",
+    )
+    .execute(&pool)
+    .await;
+    assert!(
+        second_blocker.is_err(),
+        "blocker_config CHECK (id = 1) must reject id = 2"
+    );
+
+    let audit_cols: Vec<String> = sqlx::query("PRAGMA table_info(blocker_bypass_audit)")
+        .fetch_all(&pool)
+        .await
+        .expect("pragma blocker_bypass_audit")
+        .iter()
+        .map(|r| r.get::<String, _>("name"))
+        .collect();
+    assert_eq!(
+        audit_cols,
+        vec!["id", "date", "confirmation_phrase", "reason", "created_at"]
+    );
+
+    let lan_rows = sqlx::query(
+        "SELECT id, enabled, bind_port, pairing_token, device_name, last_heartbeat_at, last_client_ip \
+         FROM lan_sync_config",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query lan_sync_config");
+    assert_eq!(
+        lan_rows.len(),
+        1,
+        "lan_sync_config must contain exactly one seeded row after repeated apply_schema"
+    );
+    assert_eq!(lan_rows[0].get::<i64, _>("id"), 1);
+    assert_eq!(lan_rows[0].get::<i64, _>("enabled"), 0);
+    assert_eq!(lan_rows[0].get::<i64, _>("bind_port"), 47360);
+    assert_eq!(lan_rows[0].get::<String, _>("pairing_token"), "");
+    assert_eq!(
+        lan_rows[0].get::<String, _>("device_name"),
+        "Samsung Galaxy A36"
+    );
+    assert_eq!(lan_rows[0].get::<String, _>("last_heartbeat_at"), "");
+    assert_eq!(lan_rows[0].get::<String, _>("last_client_ip"), "");
+
+    let second_lan = sqlx::query(
+        "INSERT INTO lan_sync_config (id, enabled, bind_port, pairing_token, device_name, last_heartbeat_at, last_client_ip) \
+         VALUES (2, 0, 47360, '', 'Samsung Galaxy A36', '', '')",
+    )
+    .execute(&pool)
+    .await;
+    assert!(
+        second_lan.is_err(),
+        "lan_sync_config CHECK (id = 1) must reject id = 2"
+    );
+
+    let inbox_cols: Vec<String> = sqlx::query("PRAGMA table_info(lan_sync_inbox)")
+        .fetch_all(&pool)
+        .await
+        .expect("pragma lan_sync_inbox")
+        .iter()
+        .map(|r| r.get::<String, _>("name"))
+        .collect();
+    assert_eq!(
+        inbox_cols,
+        vec![
+            "id",
+            "date",
+            "filename",
+            "stored_path",
+            "mime_type",
+            "size_bytes",
+            "source_device",
+            "received_at",
+        ]
     );
 }
 
@@ -728,7 +848,7 @@ async fn schedule_update_and_validation() {
 }
 
 #[tokio::test]
-async fn exports_json_and_markdown_and_phase_stubs() {
+async fn exports_json_and_markdown() {
     let (_tmp, pool, data_dir) = setup_env().await;
     insert_done_session(&pool, "2026-12-21", "CEM/CT024", "Beer Ch.4 Eq.4.1").await;
 
@@ -753,28 +873,4 @@ async fn exports_json_and_markdown_and_phase_stubs() {
     assert!(md_content.contains("2026-12-21"));
     assert!(md_content.contains("CEM/CT024"));
     assert!(md_content.contains("Beer Ch.4 Eq.4.1"));
-
-    // Verify Phase 3 stubs return NOT_IMPLEMENTED metadata.
-    let s3_blocker = stubs::deadline_blocker_arm();
-    assert_eq!(s3_blocker.phase, 3);
-    assert!(
-        s3_blocker.feature.contains("deadline_blocker"),
-        "unexpected blocker feature: {}",
-        s3_blocker.feature
-    );
-    assert_eq!(s3_blocker.status, StubStatus::NotImplemented);
-
-    let s3_lan = stubs::lan_sync_start();
-    assert_eq!(s3_lan.phase, 3);
-    assert!(
-        s3_lan.feature.contains("lan_sync"),
-        "unexpected lan sync feature: {}",
-        s3_lan.feature
-    );
-    assert_eq!(s3_lan.status, StubStatus::NotImplemented);
-
-    // Check serialized JSON matches contract enum strings exactly.
-    let stub_json = serde_json::to_value(&s3_blocker).unwrap();
-    assert_eq!(stub_json["status"], "NOT_IMPLEMENTED");
-    assert_eq!(stub_json["phase"], 3);
 }

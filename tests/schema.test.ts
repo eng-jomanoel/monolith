@@ -17,9 +17,11 @@ const AI_CONFIG_SQL_PATH = path.join(
   "migrations",
   "003_ai_provider_config.sql",
 );
+const SYNC_SQL_PATH = path.join(ROOT, "src-tauri", "migrations", "004_sync_blocker.sql");
 const CONTRACT_TS_PATH = path.join(ROOT, "src", "types", "contract.ts");
 const PHASE1_CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE1_CONTRACT.md");
 const PHASE2_CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE2_CONTRACT.md");
+const PHASE3_CONTRACT_MD_PATH = path.join(ROOT, "docs", "PHASE3_CONTRACT.md");
 
 interface ColumnDef {
   name: string;
@@ -27,6 +29,43 @@ interface ColumnDef {
   primaryKey: boolean;
   notNull: boolean;
   defaultValue: string | null;
+}
+
+function splitTopLevelSqlCommas(body: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inSingleQuote = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === "'") {
+      current += ch;
+      if (inSingleQuote && body[i + 1] === "'") {
+        current += body[i + 1];
+        i += 1;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+      continue;
+    }
+    if (!inSingleQuote) {
+      if (ch === "(") {
+        parenDepth += 1;
+      } else if (ch === ")" && parenDepth > 0) {
+        parenDepth -= 1;
+      } else if (ch === "," && parenDepth === 0) {
+        parts.push(current);
+        current = "";
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim().length > 0) {
+    parts.push(current);
+  }
+  return parts;
 }
 
 function parseTableColumns(sql: string, tableName: string): ColumnDef[] {
@@ -39,8 +78,7 @@ function parseTableColumns(sql: string, tableName: string): ColumnDef[] {
     throw new Error(`Could not find CREATE TABLE IF NOT EXISTS ${tableName}`);
   }
 
-  return match[1]
-    .split(",")
+  return splitTopLevelSqlCommas(match[1])
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("--"))
     .map((line) => {
@@ -231,10 +269,81 @@ describe("003_ai_provider_config.sql schema and seed", () => {
   });
 });
 
+describe.skipIf(!fs.existsSync(SYNC_SQL_PATH))("004_sync_blocker.sql schema and seeds", () => {
+  it("defines blocker_config with CHECK (id = 1) and default row seed", () => {
+    const sql = fs.readFileSync(SYNC_SQL_PATH, "utf8");
+    const cols = parseTableColumns(sql, "blocker_config");
+    expect(cols.map((c) => c.name)).toEqual([
+      "id",
+      "enabled",
+      "dry_run",
+      "soft_warning_time",
+      "deadline_time",
+      "blocked_processes",
+      "allowed_processes",
+      "hosts_block_enabled",
+      "blocked_domains",
+    ]);
+    expect(cols[0].primaryKey).toBe(true);
+    expect(sql).toMatch(/CHECK\s*\(\s*id\s*=\s*1\s*\)/i);
+    expect(sql).toMatch(/INSERT\s+OR\s+IGNORE\s+INTO\s+blocker_config/i);
+    expect(sql).toContain("'19:00'");
+    expect(sql).toContain("'20:00'");
+    expect(sql).toContain("Discord.exe");
+    expect(sql).toContain("ufpi-study-tracker.exe");
+  });
+
+  it("defines blocker_bypass_audit columns", () => {
+    const sql = fs.readFileSync(SYNC_SQL_PATH, "utf8");
+    const cols = parseTableColumns(sql, "blocker_bypass_audit");
+    expect(cols.map((c) => c.name)).toEqual([
+      "id",
+      "date",
+      "confirmation_phrase",
+      "reason",
+      "created_at",
+    ]);
+  });
+
+  it("defines lan_sync_config with CHECK (id = 1) and Galaxy A36 seed", () => {
+    const sql = fs.readFileSync(SYNC_SQL_PATH, "utf8");
+    const cols = parseTableColumns(sql, "lan_sync_config");
+    expect(cols.map((c) => c.name)).toEqual([
+      "id",
+      "enabled",
+      "bind_port",
+      "pairing_token",
+      "device_name",
+      "last_heartbeat_at",
+      "last_client_ip",
+    ]);
+    expect(cols[0].primaryKey).toBe(true);
+    expect(sql).toMatch(/INSERT\s+OR\s+IGNORE\s+INTO\s+lan_sync_config/i);
+    expect(sql).toContain("47360");
+    expect(sql).toContain("'Samsung Galaxy A36'");
+  });
+
+  it("defines lan_sync_inbox columns", () => {
+    const sql = fs.readFileSync(SYNC_SQL_PATH, "utf8");
+    const cols = parseTableColumns(sql, "lan_sync_inbox");
+    expect(cols.map((c) => c.name)).toEqual([
+      "id",
+      "date",
+      "filename",
+      "stored_path",
+      "mime_type",
+      "size_bytes",
+      "source_device",
+      "received_at",
+    ]);
+  });
+});
+
 describe("src/types/contract.ts parity with SQL migrations and contract doc", () => {
   const contractTs = fs.readFileSync(CONTRACT_TS_PATH, "utf8");
   const phase1ContractMd = fs.readFileSync(PHASE1_CONTRACT_MD_PATH, "utf8");
   const phase2ContractMd = fs.readFileSync(PHASE2_CONTRACT_MD_PATH, "utf8");
+  const phase3ContractMd = fs.readFileSync(PHASE3_CONTRACT_MD_PATH, "utf8");
   const sessionsSql = fs.readFileSync(SESSIONS_SQL_PATH, "utf8");
   const settingsSql = fs.readFileSync(SETTINGS_SQL_PATH, "utf8");
 
@@ -266,8 +375,19 @@ describe("src/types/contract.ts parity with SQL migrations and contract doc", ()
       "openai_compatible",
       "deterministic_local",
     ]);
+    expect(parseUnionLiterals(contractTs, "BlockerPhase")).toEqual([
+      "IDLE",
+      "SOFT_WARNING",
+      "HARD_CUTOFF",
+      "UNLOCKED_DONE",
+      "BYPASSED",
+      "OFF_DAY",
+    ]);
     expect(phase2ContractMd).toContain('"NOT_RUN" | "PASS" | "RETRY" | "UNAVAILABLE"');
     expect(phase2ContractMd).toContain('"ollama" | "openai_compatible" | "deterministic_local"');
+    expect(phase3ContractMd).toContain(
+      '"IDLE" | "SOFT_WARNING" | "HARD_CUTOFF" | "UNLOCKED_DONE" | "BYPASSED" | "OFF_DAY"',
+    );
   });
 
   it("matches MODE_MINUTES and TERM_WINDOW", () => {
