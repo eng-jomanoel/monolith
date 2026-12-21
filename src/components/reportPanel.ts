@@ -2,6 +2,8 @@ import { renderLatexPreview } from "../preview/latexPreview";
 import { renderTypstPreviewPlaceholder } from "../preview/typstPreview";
 import type {
   AttachedImage,
+  FeynmanGateResult,
+  FeynmanGateRunPayload,
   MarkDonePayload,
   RemoveImagePayload,
   ReportSyntax,
@@ -10,11 +12,13 @@ import type {
   SessionRecord,
 } from "../types/contract";
 import { escapeHtml, formatFileSize } from "../utils/html";
+import { FeynmanGatePanelComponent, parseFeynmanFeedback } from "./feynmanGatePanel";
 import { openImageLightbox } from "./lightbox";
 
 export interface ReportPanelCallbacks {
   getElapsedMinutes: () => number;
   onSaveDraft: (payload: SaveDraftPayload) => Promise<void>;
+  onRunFeynmanGate: (payload: FeynmanGateRunPayload) => Promise<FeynmanGateResult>;
   onMarkDone: (payload: MarkDonePayload) => Promise<void>;
   onSaveImage: (payload: SaveImagePayload) => Promise<void>;
   onRemoveImage: (payload: RemoveImagePayload) => Promise<void>;
@@ -83,6 +87,7 @@ function readFileAsBase64(file: File): Promise<string> {
 export class ReportPanelComponent {
   private readonly el: HTMLElement;
   private readonly callbacks: ReportPanelCallbacks;
+  private readonly feynmanPanel: FeynmanGatePanelComponent;
 
   private session: SessionRecord | null = null;
   private currentDate = "";
@@ -90,6 +95,8 @@ export class ReportPanelComponent {
   private reportText = "";
   private pointer = "";
   private pointerError = "";
+  private manualOverride = false;
+  private overrideReason = "";
   private saveState: "idle" | "dirty" | "saving" | "saved" | "error" = "idle";
   private isSubmitting = false;
   private draftTimerId: number | null = null;
@@ -106,12 +113,31 @@ export class ReportPanelComponent {
   private dropzoneEl!: HTMLElement;
   private fileInputEl!: HTMLInputElement;
   private thumbGridEl!: HTMLElement;
+  private overrideBoxEl!: HTMLElement;
+  private overrideCheckboxEl!: HTMLInputElement;
+  private overrideReasonInputEl!: HTMLInputElement;
+  private overrideHintEl!: HTMLElement;
   private pointerInputEl!: HTMLInputElement;
   private pointerErrorEl!: HTMLElement;
   private markDoneBtnEl!: HTMLButtonElement;
 
   constructor(callbacks: ReportPanelCallbacks) {
     this.callbacks = callbacks;
+    this.feynmanPanel = new FeynmanGatePanelComponent({
+      onRunGate: async (followUpAnswers) => {
+        if (!this.session || this.isLocked()) return;
+        await this.callbacks.onRunFeynmanGate({
+          date: this.session.date,
+          report_syntax: this.syntax,
+          report_text: this.reportText,
+          follow_up_answers: followUpAnswers,
+        });
+      },
+      onError: (message) => {
+        this.callbacks.onError(message);
+      },
+    });
+
     this.el = document.createElement("section");
     this.el.className = "panel report-panel";
     this.el.setAttribute("aria-label", "Session report and completion");
@@ -131,6 +157,7 @@ export class ReportPanelComponent {
 
   sync(session: SessionRecord, forceReplaceFields = false): void {
     const switchedDate = this.currentDate !== session.date;
+    const prevVerdict = this.session?.ai_verdict;
     this.session = session;
     this.currentDate = session.date;
 
@@ -143,18 +170,39 @@ export class ReportPanelComponent {
       this.pointerError = "";
       this.saveState = isTerminal ? "idle" : "saved";
 
+      if (switchedDate) {
+        this.manualOverride = session.bypass_used === 1;
+        const parsed = parseFeynmanFeedback(session.ai_feedback);
+        this.overrideReason = parsed?.override_reason ?? "";
+      } else if (isTerminal) {
+        this.manualOverride = session.bypass_used === 1;
+        const parsed = parseFeynmanFeedback(session.ai_feedback);
+        this.overrideReason = parsed?.override_reason ?? this.overrideReason;
+      }
+
       if (this.mountedDomBuilt) {
         this.textareaEl.value = this.reportText;
         this.pointerInputEl.value = this.pointer;
+        this.overrideCheckboxEl.checked = this.manualOverride;
+        this.overrideReasonInputEl.value = this.overrideReason;
+      }
+    } else if (session.ai_verdict === "PASS" && prevVerdict !== "PASS") {
+      this.manualOverride = false;
+      this.overrideReason = "";
+      if (this.mountedDomBuilt) {
+        this.overrideCheckboxEl.checked = false;
+        this.overrideReasonInputEl.value = "";
       }
     }
 
+    this.feynmanPanel.sync(session);
     this.applyStateToDom();
     this.hydrateThumbnails(session.attached_images);
   }
 
   dispose(): void {
     this.cancelPendingDraft();
+    this.feynmanPanel.dispose();
   }
 
   private buildDom(): void {
@@ -206,7 +254,32 @@ export class ReportPanelComponent {
         </div>
         <div class="thumb-grid" data-role="thumb-grid"></div>
       </div>
+      <div data-role="feynman-gate-slot"></div>
       <div class="complete-section">
+        <div class="override-box hidden" data-role="override-box">
+          <label class="override-checkbox-row" for="manual-gate-override">
+            <input
+              id="manual-gate-override"
+              type="checkbox"
+              data-role="override-checkbox"
+            />
+            <span>Manual Gate Override (records OVERRIDE / bypass_used = 1)</span>
+          </label>
+          <div class="field-group">
+            <label class="field-label" for="override-reason-input">
+              Override Reason (optional)
+            </label>
+            <input
+              id="override-reason-input"
+              type="text"
+              class="text-input"
+              data-role="override-reason-input"
+              placeholder="e.g. Offline session — self-checked equilibrium signs and units."
+              autocomplete="off"
+            />
+          </div>
+          <div class="override-hint" data-role="override-hint"></div>
+        </div>
         <div class="complete-row">
           <div class="field-group">
             <label class="field-label" for="next-problem-pointer">
@@ -227,6 +300,9 @@ export class ReportPanelComponent {
       </div>
     `;
 
+    const gateSlot = this.el.querySelector<HTMLElement>("[data-role='feynman-gate-slot']")!;
+    gateSlot.replaceWith(this.feynmanPanel.getElement());
+
     this.lockedNoticeEl = this.el.querySelector<HTMLElement>("[data-role='locked-notice']")!;
     this.syntaxButtons = Array.from(this.el.querySelectorAll<HTMLButtonElement>("button[data-syntax]"));
     this.saveStatusEl = this.el.querySelector<HTMLElement>("[data-role='save-status']")!;
@@ -235,6 +311,10 @@ export class ReportPanelComponent {
     this.dropzoneEl = this.el.querySelector<HTMLElement>("[data-role='dropzone']")!;
     this.fileInputEl = this.el.querySelector<HTMLInputElement>("[data-role='file-input']")!;
     this.thumbGridEl = this.el.querySelector<HTMLElement>("[data-role='thumb-grid']")!;
+    this.overrideBoxEl = this.el.querySelector<HTMLElement>("[data-role='override-box']")!;
+    this.overrideCheckboxEl = this.el.querySelector<HTMLInputElement>("[data-role='override-checkbox']")!;
+    this.overrideReasonInputEl = this.el.querySelector<HTMLInputElement>("[data-role='override-reason-input']")!;
+    this.overrideHintEl = this.el.querySelector<HTMLElement>("[data-role='override-hint']")!;
     this.pointerInputEl = this.el.querySelector<HTMLInputElement>("[data-role='pointer-input']")!;
     this.pointerErrorEl = this.el.querySelector<HTMLElement>("[data-role='pointer-error']")!;
     this.markDoneBtnEl = this.el.querySelector<HTMLButtonElement>("button[data-action='mark-done']")!;
@@ -271,7 +351,19 @@ export class ReportPanelComponent {
         this.pointerError = "";
         this.renderPointerError();
       }
+      this.updateCompletionGuard();
       this.scheduleDraftSave();
+    });
+
+    this.overrideCheckboxEl.addEventListener("change", () => {
+      if (this.isLocked()) return;
+      this.manualOverride = this.overrideCheckboxEl.checked;
+      this.updateCompletionGuard();
+    });
+
+    this.overrideReasonInputEl.addEventListener("input", () => {
+      if (this.isLocked()) return;
+      this.overrideReason = this.overrideReasonInputEl.value;
     });
 
     const pickBtn = this.el.querySelector<HTMLButtonElement>("button[data-action='pick-image']")!;
@@ -349,6 +441,33 @@ export class ReportPanelComponent {
     return this.session.status === "DONE" || this.session.status === "SKIPPED";
   }
 
+  private updateCompletionGuard(): void {
+    const locked = this.isLocked();
+    const verdict = this.session?.ai_verdict ?? "NOT_RUN";
+    const bypassUsed = this.session?.bypass_used === 1;
+    const needsOverride = verdict !== "PASS";
+    const showOverrideBox = needsOverride || (locked && bypassUsed);
+
+    this.overrideBoxEl.classList.toggle("hidden", !showOverrideBox);
+    this.overrideCheckboxEl.disabled = locked || this.isSubmitting || !needsOverride;
+    this.overrideReasonInputEl.disabled = locked || this.isSubmitting || !needsOverride;
+
+    if (locked && bypassUsed) {
+      this.overrideHintEl.textContent = "Recorded with manual gate override (read-only).";
+    } else if (needsOverride && !this.manualOverride) {
+      this.overrideHintEl.textContent =
+        "Mark DONE is disabled until Feynman Gate returns PASS or Manual Gate Override is checked.";
+    } else if (needsOverride && this.manualOverride) {
+      this.overrideHintEl.textContent =
+        "Manual override enabled. Session will record OVERRIDE (bypass_used = 1).";
+    } else {
+      this.overrideHintEl.textContent = "";
+    }
+
+    const gateAllowsDone = verdict === "PASS" || this.manualOverride;
+    this.markDoneBtnEl.disabled = locked || this.isSubmitting || !gateAllowsDone;
+  }
+
   private applyStateToDom(): void {
     const locked = this.isLocked();
     const status = this.session?.status;
@@ -370,11 +489,11 @@ export class ReportPanelComponent {
     this.textareaEl.disabled = locked;
     this.pointerInputEl.disabled = locked || this.isSubmitting;
     this.fileInputEl.disabled = locked;
-    this.markDoneBtnEl.disabled = locked || this.isSubmitting;
 
     const pickBtn = this.el.querySelector<HTMLButtonElement>("button[data-action='pick-image']");
     if (pickBtn) pickBtn.disabled = locked;
 
+    this.updateCompletionGuard();
     this.renderSaveStatus();
     this.renderPreview();
     this.renderPointerError();
@@ -559,6 +678,12 @@ export class ReportPanelComponent {
   private async handleMarkDone(): Promise<void> {
     if (!this.session || this.isLocked() || this.isSubmitting) return;
 
+    const verdict = this.session.ai_verdict;
+    const isOverride = verdict !== "PASS";
+    if (isOverride && !this.manualOverride) {
+      return;
+    }
+
     const trimmedPointer = this.pointer.trim();
     if (!trimmedPointer) {
       this.pointerError = "A non-empty next problem pointer is required before marking DONE.";
@@ -581,6 +706,8 @@ export class ReportPanelComponent {
         report_syntax: this.syntax,
         report_text: this.reportText,
         next_problem_pointer: trimmedPointer,
+        manual_gate_override: isOverride ? this.manualOverride : false,
+        override_reason: isOverride ? this.overrideReason.trim() : "",
       });
     } catch {
       /* Error already surfaced via host banner */
