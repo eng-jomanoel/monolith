@@ -162,7 +162,7 @@ fn rubric_parser_valid_fenced_invalid_verdict_and_malformed() {
         "ig_draft_line": "CEM/CT024: derived V-M sign convention."
     }"#;
     let parsed = feynman::parse_rubric_response(valid_raw).expect("valid rubric JSON");
-    assert_eq!(parsed.verdict, "PASS");
+    assert_eq!(parsed.verdict, AiVerdict::Pass);
     assert_eq!(parsed.syntax_notes.len(), 1);
     assert_eq!(
         parsed.ig_draft_line.as_deref(),
@@ -181,7 +181,7 @@ fn rubric_parser_valid_fenced_invalid_verdict_and_malformed() {
         }"#
     );
     let fenced = feynman::parse_rubric_response(&fenced_raw).expect("fenced rubric JSON");
-    assert_eq!(fenced.verdict, "RETRY");
+    assert_eq!(fenced.verdict, AiVerdict::Retry);
     assert_eq!(fenced.missing_points.len(), 1);
     assert_eq!(fenced.follow_up_questions.len(), 2);
     assert_eq!(fenced.ig_draft_line, None);
