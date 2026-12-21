@@ -2,6 +2,10 @@ import "./styles/theme.css";
 import {
   aiFeynmanGateRun,
   deadlineBlockerArm,
+  deadlineBlockerAuditLog,
+  deadlineBlockerBypass,
+  deadlineBlockerStatus,
+  deadlineBlockerUpdateConfig,
   exportSessionsJson,
   exportSessionsMarkdown,
   formatIpcError,
@@ -9,7 +13,11 @@ import {
   getArchiveSessions,
   getTodayContext,
   getWeeklySchedule,
+  lanSyncInboxList,
+  lanSyncRotateToken,
   lanSyncStart,
+  lanSyncStatus,
+  lanSyncStop,
   markSessionDone,
   readAttachmentDataUrl,
   removeSessionImage,
@@ -22,6 +30,7 @@ import {
   updateWeeklySchedule,
 } from "./api/ipc";
 import { ArchiveTabComponent } from "./components/archiveTab";
+import { BlockerBannerComponent } from "./components/blockerBanner";
 import { BookmarkCardComponent } from "./components/bookmarkCard";
 import { HeaderComponent, type ActiveTab } from "./components/header";
 import { ReportPanelComponent } from "./components/reportPanel";
@@ -29,6 +38,8 @@ import { SettingsPanelComponent } from "./components/settingsPanel";
 import { TimerPanelComponent } from "./components/timerPanel";
 import type { SessionMode, SessionRecord, TodayContext } from "./types/contract";
 import { escapeHtml } from "./utils/html";
+
+const PHASE3_POLL_INTERVAL_MS = 30_000;
 
 class StudyTrackerApp {
   private readonly root: HTMLElement;
@@ -40,6 +51,7 @@ class StudyTrackerApp {
   private todayViewEl!: HTMLElement;
 
   private header!: HeaderComponent;
+  private blockerBanner!: BlockerBannerComponent;
   private bookmarkCard!: BookmarkCardComponent;
   private timerPanel!: TimerPanelComponent;
   private reportPanel!: ReportPanelComponent;
@@ -48,6 +60,8 @@ class StudyTrackerApp {
 
   private context: TodayContext | null = null;
   private activeTab: ActiveTab = "today";
+  private pollTimer: number | null = null;
+  private lastInboxCount: number | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -60,6 +74,8 @@ class StudyTrackerApp {
       this.context = ctx;
       this.mountShell();
       this.renderContext(true);
+      await this.pollPhase3Status();
+      this.startPolling();
 
       if (ctx.auto_archived_dates.length > 0) {
         this.showInfo(
@@ -74,6 +90,55 @@ class StudyTrackerApp {
           </div>
         </div>
       `;
+    }
+  }
+
+  private startPolling(): void {
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+    }
+    this.pollTimer = window.setInterval(() => {
+      void this.pollPhase3Status();
+    }, PHASE3_POLL_INTERVAL_MS);
+  }
+
+  private async pollPhase3Status(): Promise<void> {
+    const [blockerResult, lanResult] = await Promise.allSettled([
+      deadlineBlockerStatus(),
+      lanSyncStatus(),
+    ]);
+
+    if (blockerResult.status === "fulfilled") {
+      this.blockerBanner.sync(blockerResult.value);
+      this.settingsPanel.syncBlockerStatus(blockerResult.value);
+    }
+
+    if (lanResult.status === "fulfilled") {
+      const lanStatus = lanResult.value;
+      const prevCount = this.lastInboxCount;
+      this.lastInboxCount = lanStatus.inbox_count;
+      this.settingsPanel.syncLanSyncStatus(lanStatus);
+
+      if (prevCount !== null && lanStatus.inbox_count > prevCount) {
+        try {
+          await this.reloadTodayContext(false);
+        } catch {
+          /* Best-effort sync refresh */
+        }
+        if (this.activeTab === "settings") {
+          void this.settingsPanel.refreshLanInbox();
+        }
+      }
+    }
+  }
+
+  private async refreshBlockerStatusNow(): Promise<void> {
+    try {
+      const status = await deadlineBlockerStatus();
+      this.blockerBanner.sync(status);
+      this.settingsPanel.syncBlockerStatus(status);
+    } catch {
+      /* Keep primary session action non-blocking if status poll fails */
     }
   }
 
@@ -112,6 +177,25 @@ class StudyTrackerApp {
       },
     });
 
+    this.blockerBanner = new BlockerBannerComponent({
+      onBypass: async (payload) => {
+        const result = await deadlineBlockerBypass(payload);
+        this.clearError();
+        this.applySessionUpdate(result.session);
+        this.blockerBanner.sync(result.blocker_status);
+        this.settingsPanel.syncBlockerStatus(result.blocker_status);
+        try {
+          const audit = await deadlineBlockerAuditLog();
+          this.settingsPanel.setBlockerAuditLog(audit);
+        } catch {
+          /* Audit table refreshes on next Settings open */
+        }
+        await this.refreshBlockerStatusNow();
+        this.showInfo(`Emergency bypass logged for ${result.session.date}.`);
+        return result;
+      },
+    });
+
     this.bookmarkCard = new BookmarkCardComponent();
     this.timerPanel = new TimerPanelComponent({
       onStartSession: async () => {
@@ -119,6 +203,7 @@ class StudyTrackerApp {
           const updated = await startSession();
           this.applySessionUpdate(updated);
           this.clearError();
+          void this.refreshBlockerStatusNow();
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
@@ -169,6 +254,7 @@ class StudyTrackerApp {
           this.clearError();
           this.applySessionUpdate(updated, true);
           this.showInfo(`Session ${updated.date} marked DONE.`);
+          void this.refreshBlockerStatusNow();
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
@@ -286,17 +372,99 @@ class StudyTrackerApp {
           throw err;
         }
       },
-      onCheckDeadlineBlocker: async () => {
+      onLoadBlockerStatus: async () => {
         try {
-          return await deadlineBlockerArm();
+          const status = await deadlineBlockerStatus();
+          this.blockerBanner.sync(status);
+          return status;
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
         }
       },
-      onCheckLanSyncStatus: async () => {
+      onLoadBlockerAuditLog: async () => {
         try {
-          return await lanSyncStart();
+          return await deadlineBlockerAuditLog();
+        } catch (err: unknown) {
+          this.reportError(err);
+          return [];
+        }
+      },
+      onSaveBlockerConfig: async (config) => {
+        try {
+          const saved = await deadlineBlockerUpdateConfig(config);
+          this.clearError();
+          return saved;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onArmBlockerNow: async (dryRun) => {
+        try {
+          const status = await deadlineBlockerArm(
+            dryRun === undefined ? undefined : { dry_run: dryRun },
+          );
+          this.clearError();
+          this.blockerBanner.sync(status);
+          return status;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onLoadLanSyncStatus: async () => {
+        try {
+          const status = await lanSyncStatus();
+          this.lastInboxCount = status.inbox_count;
+          return status;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onStartLanSync: async (port) => {
+        try {
+          const status = await lanSyncStart(port === undefined ? undefined : { port });
+          this.lastInboxCount = status.inbox_count;
+          this.clearError();
+          return status;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onStopLanSync: async () => {
+        try {
+          const status = await lanSyncStop();
+          this.clearError();
+          return status;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onRotateLanSyncToken: async () => {
+        try {
+          const status = await lanSyncRotateToken();
+          this.clearError();
+          return status;
+        } catch (err: unknown) {
+          this.reportError(err);
+          throw err;
+        }
+      },
+      onLoadLanInbox: async () => {
+        try {
+          return await lanSyncInboxList();
+        } catch (err: unknown) {
+          this.reportError(err);
+          return [];
+        }
+      },
+      onReadAttachmentDataUrl: async (storedPath) => {
+        try {
+          return await readAttachmentDataUrl(storedPath);
         } catch (err: unknown) {
           this.reportError(err);
           throw err;
@@ -307,6 +475,7 @@ class StudyTrackerApp {
 
     this.shellEl.append(
       this.header.getElement(),
+      this.blockerBanner.getElement(),
       this.errorBannerEl,
       this.infoBannerEl,
       this.todayViewEl,

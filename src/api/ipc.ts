@@ -3,9 +3,19 @@ import {
   IPC_COMMANDS,
   type AiProviderConfigInput,
   type AiProviderConfigView,
+  type BlockerArmPayload,
+  type BlockerBypassAuditEntry,
+  type BlockerBypassPayload,
+  type BlockerBypassResult,
+  type BlockerConfig,
+  type BlockerConfigInput,
+  type BlockerStatus,
   type ExportResult,
   type FeynmanGateResult,
   type FeynmanGateRunPayload,
+  type LanInboxItem,
+  type LanSyncStartPayload,
+  type LanSyncStatus,
   type MarkDonePayload,
   type RemoveImagePayload,
   type SaveDraftPayload,
@@ -13,7 +23,6 @@ import {
   type ScheduleEntry,
   type SessionMode,
   type SessionRecord,
-  type StubResponse,
   type TodayContext,
 } from "../types/contract";
 
@@ -100,10 +109,50 @@ export function updateAiProviderConfig(
   return invoke<AiProviderConfigView>(IPC_COMMANDS.updateAiProviderConfig, { config });
 }
 
-export function deadlineBlockerArm(): Promise<StubResponse> {
-  return invoke<StubResponse>(IPC_COMMANDS.deadlineBlockerArm, {});
+export function deadlineBlockerArm(payload?: BlockerArmPayload): Promise<BlockerStatus> {
+  return invoke<BlockerStatus>(
+    IPC_COMMANDS.deadlineBlockerArm,
+    payload === undefined ? {} : { payload },
+  );
 }
 
-export function lanSyncStart(): Promise<StubResponse> {
-  return invoke<StubResponse>(IPC_COMMANDS.lanSyncStart, {});
+export function deadlineBlockerStatus(): Promise<BlockerStatus> {
+  return invoke<BlockerStatus>(IPC_COMMANDS.deadlineBlockerStatus, {});
+}
+
+export function deadlineBlockerUpdateConfig(config: BlockerConfigInput): Promise<BlockerConfig> {
+  return invoke<BlockerConfig>(IPC_COMMANDS.deadlineBlockerUpdateConfig, { config });
+}
+
+export function deadlineBlockerBypass(
+  payload: BlockerBypassPayload,
+): Promise<BlockerBypassResult> {
+  return invoke<BlockerBypassResult>(IPC_COMMANDS.deadlineBlockerBypass, { payload });
+}
+
+export function deadlineBlockerAuditLog(): Promise<BlockerBypassAuditEntry[]> {
+  return invoke<BlockerBypassAuditEntry[]>(IPC_COMMANDS.deadlineBlockerAuditLog, {});
+}
+
+export function lanSyncStart(payload?: LanSyncStartPayload): Promise<LanSyncStatus> {
+  return invoke<LanSyncStatus>(
+    IPC_COMMANDS.lanSyncStart,
+    payload === undefined ? {} : { payload },
+  );
+}
+
+export function lanSyncStop(): Promise<LanSyncStatus> {
+  return invoke<LanSyncStatus>(IPC_COMMANDS.lanSyncStop, {});
+}
+
+export function lanSyncStatus(): Promise<LanSyncStatus> {
+  return invoke<LanSyncStatus>(IPC_COMMANDS.lanSyncStatus, {});
+}
+
+export function lanSyncRotateToken(): Promise<LanSyncStatus> {
+  return invoke<LanSyncStatus>(IPC_COMMANDS.lanSyncRotateToken, {});
+}
+
+export function lanSyncInboxList(): Promise<LanInboxItem[]> {
+  return invoke<LanInboxItem[]>(IPC_COMMANDS.lanSyncInboxList, {});
 }
