@@ -7,7 +7,9 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::db;
-use crate::models::{AppError, ExportFormat, ExportResult, SessionRecord, TERM_END, TERM_START};
+use crate::models::{
+    AppError, ExportFormat, ExportResult, FeynmanGateFeedback, SessionRecord, TERM_END, TERM_START,
+};
 
 static EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -98,14 +100,43 @@ fn render_markdown(sessions: &[SessionRecord], exported_at: &str) -> String {
     for session in sessions {
         out.push_str(&format!("## {} — {}\n\n", session.date, session.course));
         out.push_str(&format!(
-            "- Status: `{}`\n- Mode: `{}`\n- Target minutes: `{}`\n- Actual minutes: `{}`\n- Report syntax: `{}`\n- AI verdict: `{}`\n",
+            "- Status: `{}`\n- Mode: `{}`\n- Target minutes: `{}`\n- Actual minutes: `{}`\n- Report syntax: `{}`\n- AI verdict: `{}`\n- Bypass used: `{}`\n",
             session.status.as_str(),
             session.mode.as_str(),
             session.target_minutes,
             session.actual_minutes,
             session.report_syntax.as_str(),
             session.ai_verdict.as_str(),
+            session.bypass_used,
         ));
+
+        if !session.ai_feedback.trim().is_empty() {
+            if let Ok(feedback) = serde_json::from_str::<FeynmanGateFeedback>(&session.ai_feedback) {
+                if !feedback.summary.trim().is_empty() {
+                    out.push_str(&format!("- AI summary: {}\n", feedback.summary.trim()));
+                }
+                if feedback.fallback_used {
+                    if let Some(reason) = feedback.fallback_reason.as_deref() {
+                        if !reason.trim().is_empty() {
+                            out.push_str(&format!("- AI fallback reason: {}\n", reason.trim()));
+                        }
+                    }
+                }
+                if let Some(reason) = feedback.override_reason.as_deref() {
+                    if !reason.trim().is_empty() {
+                        out.push_str(&format!("- Manual override reason: {}\n", reason.trim()));
+                    }
+                }
+                if let Some(draft) = feedback.ig_draft_line.as_deref() {
+                    if !draft.trim().is_empty() {
+                        out.push_str(&format!(
+                            "- IG draft line (@eng.jomanoel): {}\n",
+                            draft.trim()
+                        ));
+                    }
+                }
+            }
+        }
 
         if !session.next_problem_pointer.trim().is_empty() {
             out.push_str(&format!(

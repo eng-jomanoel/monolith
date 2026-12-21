@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::{NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::db;
@@ -12,7 +13,17 @@ use crate::engine;
 use crate::models::{AppError, AttachedImage, RemoveImagePayload, SaveImagePayload, SessionRecord};
 
 const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_MULTIMODAL_IMAGES: usize = 6;
+const MAX_MULTIMODAL_TOTAL_BYTES: u64 = 15 * 1024 * 1024;
 const MAX_FILENAME_LEN: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultimodalImagePayload {
+    pub filename: String,
+    pub mime_type: String,
+    pub data_base64: String,
+    pub size_bytes: u64,
+}
 
 static FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -293,4 +304,99 @@ pub fn read_attachment_data_url(
     let bytes = fs::read(&canonical_path)?;
     let encoded = STANDARD.encode(&bytes);
     Ok(format!("data:{mime};base64,{encoded}"))
+}
+
+pub fn load_multimodal_images(
+    app_data_dir: &Path,
+    date: &str,
+    images: &[AttachedImage],
+) -> Result<Vec<MultimodalImagePayload>, AppError> {
+    let _validated_date = engine::parse_date(date)?;
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    if images.len() > MAX_MULTIMODAL_IMAGES {
+        return Err(AppError::Validation(format!(
+            "too many attached images for multimodal evaluation: {} (max {MAX_MULTIMODAL_IMAGES})",
+            images.len()
+        )));
+    }
+
+    let canonical_root = canonicalize_attachments_root(app_data_dir, false)?;
+    let date_dir = canonical_root.join(date);
+    if !date_dir.exists() {
+        return Err(AppError::InvalidPath(format!(
+            "attachments directory for date {date} does not exist"
+        )));
+    }
+    let canonical_date_dir = fs::canonicalize(&date_dir)?;
+    if !canonical_date_dir.starts_with(&canonical_root) {
+        return Err(AppError::InvalidPath(
+            "resolved date directory is outside attachments root".to_string(),
+        ));
+    }
+
+    let mut payloads = Vec::with_capacity(images.len());
+    let mut total_bytes: u64 = 0;
+
+    for img in images {
+        if img.stored_path.trim().is_empty() || img.stored_path.contains('\0') {
+            return Err(AppError::InvalidPath(
+                "empty or null attachment path".to_string(),
+            ));
+        }
+        let raw_path = Path::new(&img.stored_path);
+        if has_parent_dir_component(raw_path) {
+            return Err(AppError::InvalidPath(
+                "path traversal component rejected".to_string(),
+            ));
+        }
+        let canonical_target = fs::canonicalize(raw_path).map_err(|_| {
+            AppError::InvalidPath(format!(
+                "attachment file not found or inaccessible: {}",
+                img.stored_path
+            ))
+        })?;
+        if !canonical_target.starts_with(&canonical_date_dir) {
+            return Err(AppError::InvalidPath(format!(
+                "attachment path is outside date directory {date}"
+            )));
+        }
+        if !canonical_target.is_file() {
+            return Err(AppError::InvalidPath(
+                "attachment path does not point to a file".to_string(),
+            ));
+        }
+
+        let canonical_mime = mime_for_extension(&canonical_target)?;
+        if !img.mime_type.trim().is_empty() {
+            let (declared_mime, _) = extension_for_mime(&img.mime_type)?;
+            if declared_mime != canonical_mime {
+                return Err(AppError::Validation(format!(
+                    "attachment mime type '{}' does not match file extension ({canonical_mime})",
+                    img.mime_type
+                )));
+            }
+        }
+
+        let bytes = fs::read(&canonical_target)?;
+        let size_bytes = bytes.len() as u64;
+        total_bytes = total_bytes.checked_add(size_bytes).ok_or_else(|| {
+            AppError::Validation("total attached image size overflow".to_string())
+        })?;
+        if total_bytes > MAX_MULTIMODAL_TOTAL_BYTES {
+            return Err(AppError::Validation(format!(
+                "total multimodal image size exceeds limit of {MAX_MULTIMODAL_TOTAL_BYTES} bytes"
+            )));
+        }
+
+        payloads.push(MultimodalImagePayload {
+            filename: img.filename.clone(),
+            mime_type: canonical_mime.to_string(),
+            data_base64: STANDARD.encode(&bytes),
+            size_bytes,
+        });
+    }
+
+    Ok(payloads)
 }

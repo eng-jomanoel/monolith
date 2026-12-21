@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
+use chrono::{Datelike, Duration, Local, NaiveDate, Utc, Weekday};
 use sqlx::{Row, SqlitePool};
 
 use crate::db;
 use crate::models::{
-    AiVerdict, AppError, MarkDonePayload, ReportSyntax, SaveDraftPayload, ScheduleEntry,
-    SessionMode, SessionRecord, SessionStatus, TodayContext, TERM_END, TERM_START,
+    AiProviderKind, AiVerdict, AppError, FeynmanGateFeedback, MarkDonePayload, ReportSyntax,
+    SaveDraftPayload, ScheduleEntry, SessionMode, SessionRecord, SessionStatus, TodayContext,
+    TERM_END, TERM_START,
 };
 
 pub fn parse_date(date_str: &str) -> Result<NaiveDate, AppError> {
@@ -376,7 +377,52 @@ pub async fn mark_session_done(
             "next_problem_pointer is required before marking session DONE".to_string(),
         ));
     }
-    let _ = require_mutable_session(pool, &today_str).await?;
+    let session = require_mutable_session(pool, &today_str).await?;
+
+    if session.ai_verdict != AiVerdict::Pass && !payload.manual_gate_override {
+        return Err(AppError::Validation(
+            "Feynman Gate must return PASS before marking DONE, or enable explicit manual override."
+                .to_string(),
+        ));
+    }
+
+    let (bypass_used, ai_feedback_to_save) = if session.ai_verdict == AiVerdict::Pass {
+        (0_i64, session.ai_feedback.clone())
+    } else {
+        let trimmed_reason = payload.override_reason.trim();
+        let reason_opt = if trimmed_reason.is_empty() {
+            Some("Manual gate override enabled.".to_string())
+        } else {
+            Some(trimmed_reason.to_string())
+        };
+
+        let updated_feedback = match serde_json::from_str::<FeynmanGateFeedback>(&session.ai_feedback) {
+            Ok(mut existing) => {
+                existing.override_reason = reason_opt;
+                serde_json::to_string(&existing)?
+            }
+            Err(_) => {
+                let minimal = FeynmanGateFeedback {
+                    verdict: session.ai_verdict,
+                    summary: "Session completed via explicit manual gate override.".to_string(),
+                    missing_points: Vec::new(),
+                    follow_up_questions: Vec::new(),
+                    syntax_notes: Vec::new(),
+                    ig_draft_line: None,
+                    provider_kind: AiProviderKind::DeterministicLocal,
+                    model: "manual-override".to_string(),
+                    fallback_used: false,
+                    fallback_reason: None,
+                    attempt_number: 0,
+                    follow_up_qa: Vec::new(),
+                    evaluated_at: Utc::now().to_rfc3339(),
+                    override_reason: reason_opt,
+                };
+                serde_json::to_string(&minimal)?
+            }
+        };
+        (1_i64, updated_feedback)
+    };
 
     let clamped_minutes = payload.actual_minutes.max(0);
     sqlx::query(
@@ -385,13 +431,17 @@ pub async fn mark_session_done(
              actual_minutes = ?1,
              report_syntax = ?2,
              report_text = ?3,
-             next_problem_pointer = ?4
-         WHERE date = ?5",
+             next_problem_pointer = ?4,
+             bypass_used = ?5,
+             ai_feedback = ?6
+         WHERE date = ?7",
     )
     .bind(clamped_minutes)
     .bind(payload.report_syntax.as_str())
     .bind(&payload.report_text)
     .bind(&payload.next_problem_pointer)
+    .bind(bypass_used)
+    .bind(&ai_feedback_to_save)
     .bind(&today_str)
     .execute(pool)
     .await?;

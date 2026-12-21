@@ -3,6 +3,7 @@ pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod export;
+pub mod feynman;
 pub mod models;
 pub mod stubs;
 
@@ -23,6 +24,12 @@ fn build_migrations() -> Vec<Migration> {
             version: 2,
             description: "settings",
             sql: db::MIGRATION_002_SQL,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 3,
+            description: "ai_provider_config",
+            sql: db::MIGRATION_003_SQL,
             kind: MigrationKind::Up,
         },
     ]
@@ -65,9 +72,11 @@ pub fn run() {
             commands::update_weekly_schedule,
             commands::export_sessions_json,
             commands::export_sessions_markdown,
-            commands::phase2_run_feynman_gate,
-            commands::phase3_check_deadline_blocker,
-            commands::phase3_lan_sync_status,
+            commands::ai_feynman_gate_run,
+            commands::get_ai_provider_config,
+            commands::update_ai_provider_config,
+            commands::deadline_blocker_arm,
+            commands::lan_sync_start,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

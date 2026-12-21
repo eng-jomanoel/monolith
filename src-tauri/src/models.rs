@@ -148,21 +148,182 @@ impl ReportSyntax {
 pub enum AiVerdict {
     #[default]
     NotRun,
+    Pass,
+    Retry,
+    Unavailable,
 }
 
 impl AiVerdict {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NotRun => "NOT_RUN",
+            Self::Pass => "PASS",
+            Self::Retry => "RETRY",
+            Self::Unavailable => "UNAVAILABLE",
         }
     }
 
     pub fn from_db(value: &str) -> Result<Self, AppError> {
         match value {
             "NOT_RUN" | "" => Ok(Self::NotRun),
+            "PASS" => Ok(Self::Pass),
+            "RETRY" => Ok(Self::Retry),
+            "UNAVAILABLE" => Ok(Self::Unavailable),
             other => Err(AppError::Validation(format!("unknown ai verdict: {other}"))),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiProviderKind {
+    #[default]
+    Ollama,
+    OpenaiCompatible,
+    DeterministicLocal,
+}
+
+impl AiProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::OpenaiCompatible => "openai_compatible",
+            Self::DeterministicLocal => "deterministic_local",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Result<Self, AppError> {
+        match value.trim() {
+            "ollama" => Ok(Self::Ollama),
+            "openai_compatible" => Ok(Self::OpenaiCompatible),
+            "deterministic_local" => Ok(Self::DeterministicLocal),
+            other => Err(AppError::Validation(format!(
+                "unknown ai provider kind: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProviderConfig {
+    pub provider_kind: AiProviderKind,
+    pub endpoint_url: String,
+    pub model: String,
+    pub timeout_ms: i64,
+    pub api_key: String,
+    pub enabled: bool,
+}
+
+impl AiProviderConfig {
+    pub fn to_view(&self) -> AiProviderConfigView {
+        AiProviderConfigView {
+            provider_kind: self.provider_kind,
+            endpoint_url: self.endpoint_url.clone(),
+            model: self.model.clone(),
+            timeout_ms: self.timeout_ms,
+            has_api_key: !self.api_key.trim().is_empty(),
+            api_key_preview: mask_api_key(&self.api_key),
+            enabled: self.enabled,
+        }
+    }
+}
+
+pub fn mask_api_key(key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        "••••••••".to_string()
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("••••{tail}")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProviderConfigView {
+    pub provider_kind: AiProviderKind,
+    pub endpoint_url: String,
+    pub model: String,
+    pub timeout_ms: i64,
+    pub has_api_key: bool,
+    pub api_key_preview: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiProviderConfigInput {
+    pub provider_kind: AiProviderKind,
+    pub endpoint_url: String,
+    pub model: String,
+    pub timeout_ms: i64,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowUpAnswer {
+    pub question: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeynmanGateRunPayload {
+    pub date: String,
+    pub report_syntax: ReportSyntax,
+    pub report_text: String,
+    #[serde(default)]
+    pub follow_up_answers: Vec<FollowUpAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeynmanGateRubric {
+    pub verdict: AiVerdict,
+    pub summary: String,
+    #[serde(default)]
+    pub missing_points: Vec<String>,
+    #[serde(default)]
+    pub follow_up_questions: Vec<String>,
+    #[serde(default)]
+    pub syntax_notes: Vec<String>,
+    #[serde(default)]
+    pub ig_draft_line: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeynmanGateFeedback {
+    pub verdict: AiVerdict,
+    pub summary: String,
+    #[serde(default)]
+    pub missing_points: Vec<String>,
+    #[serde(default)]
+    pub follow_up_questions: Vec<String>,
+    #[serde(default)]
+    pub syntax_notes: Vec<String>,
+    #[serde(default)]
+    pub ig_draft_line: Option<String>,
+    pub provider_kind: AiProviderKind,
+    pub model: String,
+    pub fallback_used: bool,
+    #[serde(default)]
+    pub fallback_reason: Option<String>,
+    pub attempt_number: u32,
+    #[serde(default)]
+    pub follow_up_qa: Vec<FollowUpAnswer>,
+    pub evaluated_at: String,
+    #[serde(default)]
+    pub override_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeynmanGateResult {
+    pub session: SessionRecord,
+    pub feedback: FeynmanGateFeedback,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +396,10 @@ pub struct MarkDonePayload {
     pub report_syntax: ReportSyntax,
     pub report_text: String,
     pub next_problem_pointer: String,
+    #[serde(default)]
+    pub manual_gate_override: bool,
+    #[serde(default)]
+    pub override_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

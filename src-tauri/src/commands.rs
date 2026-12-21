@@ -9,9 +9,11 @@ use crate::attachments;
 use crate::db;
 use crate::engine;
 use crate::export;
+use crate::feynman;
 use crate::models::{
-    AppError, ExportResult, MarkDonePayload, RemoveImagePayload, SaveDraftPayload,
-    SaveImagePayload, ScheduleEntry, SessionMode, SessionRecord, StubResponse, TodayContext,
+    AiProviderConfigInput, AiProviderConfigView, AppError, ExportResult, FeynmanGateResult,
+    FeynmanGateRunPayload, MarkDonePayload, RemoveImagePayload, SaveDraftPayload, SaveImagePayload,
+    ScheduleEntry, SessionMode, SessionRecord, StubResponse, TodayContext,
 };
 use crate::stubs;
 
@@ -172,16 +174,37 @@ pub async fn export_sessions_markdown(
 }
 
 #[tauri::command]
-pub fn phase2_run_feynman_gate(date: String) -> StubResponse {
-    stubs::phase2_run_feynman_gate(&date)
+pub async fn ai_feynman_gate_run(
+    state: State<'_, AppState>,
+    payload: FeynmanGateRunPayload,
+) -> Result<FeynmanGateResult, AppError> {
+    let today = state.active_today()?;
+    feynman::run_feynman_gate(&state.pool, &state.app_data_dir, today, &payload).await
 }
 
 #[tauri::command]
-pub fn phase3_check_deadline_blocker() -> StubResponse {
-    stubs::phase3_check_deadline_blocker()
+pub async fn get_ai_provider_config(
+    state: State<'_, AppState>,
+) -> Result<AiProviderConfigView, AppError> {
+    Ok(db::get_ai_provider_config(&state.pool).await?.to_view())
 }
 
 #[tauri::command]
-pub fn phase3_lan_sync_status() -> StubResponse {
-    stubs::phase3_lan_sync_status()
+pub async fn update_ai_provider_config(
+    state: State<'_, AppState>,
+    config: AiProviderConfigInput,
+) -> Result<AiProviderConfigView, AppError> {
+    Ok(db::update_ai_provider_config(&state.pool, &config)
+        .await?
+        .to_view())
+}
+
+#[tauri::command]
+pub fn deadline_blocker_arm() -> StubResponse {
+    stubs::deadline_blocker_arm()
+}
+
+#[tauri::command]
+pub fn lan_sync_start() -> StubResponse {
+    stubs::lan_sync_start()
 }
