@@ -11,7 +11,7 @@ import type {
   PairingConfig,
   TimelapseSessionRecord,
 } from "./types";
-import { formatDuration, getLocalDateString, getLocalHHMM } from "./utils/html";
+import { escapeHtml, formatDuration, getLocalDateString, getLocalHHMM } from "./utils/html";
 
 type ViewMode = "pairing" | "lockdown";
 
@@ -22,6 +22,30 @@ const appRoot = document.querySelector<HTMLElement>("#app");
 if (!appRoot) {
   throw new Error("Missing #app container.");
 }
+
+function renderFatalError(label: string, detail: unknown): void {
+  if (!appRoot) return;
+  const message =
+    detail instanceof Error
+      ? `${detail.name}: ${detail.message}`
+      : String(detail ?? "Unknown runtime error");
+  appRoot.innerHTML = `
+    <main class="screen">
+      <section class="card">
+        <div class="pill pill-danger">${escapeHtml(label)}</div>
+        <p class="hint mono">${escapeHtml(message)}</p>
+      </section>
+    </main>
+  `;
+}
+
+window.addEventListener("error", (event) => {
+  renderFatalError("RUNTIME ERROR", event.error ?? event.message);
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  renderFatalError("UNHANDLED REJECTION", event.reason);
+});
 
 const store = new MobileLocalStore();
 

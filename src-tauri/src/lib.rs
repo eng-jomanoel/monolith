@@ -13,30 +13,38 @@ use tauri_plugin_sql::{Migration, MigrationKind};
 
 use crate::commands::AppState;
 
+pub fn normalize_migration_sql(sql: &str) -> String {
+    sql.replace("\r\n", "\n")
+}
+
+fn normalize_lf_static(sql: &str) -> &'static str {
+    Box::leak(normalize_migration_sql(sql).into_boxed_str())
+}
+
 fn build_migrations() -> Vec<Migration> {
     vec![
         Migration {
             version: 1,
             description: "init_sessions",
-            sql: db::MIGRATION_001_SQL,
+            sql: normalize_lf_static(db::MIGRATION_001_SQL),
             kind: MigrationKind::Up,
         },
         Migration {
             version: 2,
             description: "settings",
-            sql: db::MIGRATION_002_SQL,
+            sql: normalize_lf_static(db::MIGRATION_002_SQL),
             kind: MigrationKind::Up,
         },
         Migration {
             version: 3,
             description: "ai_provider_config",
-            sql: db::MIGRATION_003_SQL,
+            sql: normalize_lf_static(db::MIGRATION_003_SQL),
             kind: MigrationKind::Up,
         },
         Migration {
             version: 4,
             description: "sync_blocker",
-            sql: db::MIGRATION_004_SQL,
+            sql: normalize_lf_static(db::MIGRATION_004_SQL),
             kind: MigrationKind::Up,
         },
     ]

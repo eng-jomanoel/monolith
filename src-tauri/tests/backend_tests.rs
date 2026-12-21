@@ -874,3 +874,20 @@ async fn exports_json_and_markdown() {
     assert!(md_content.contains("CEM/CT024"));
     assert!(md_content.contains("Beer Ch.4 Eq.4.1"));
 }
+
+#[test]
+fn migration_sql_normalizes_crlf_to_lf() {
+    let normalized = ufpi_study_tracker_lib::normalize_migration_sql("CREATE TABLE a;\r\nINSERT INTO a;\r\n");
+    assert_eq!(normalized, "CREATE TABLE a;\nINSERT INTO a;\n");
+    assert!(!normalized.contains('\r'));
+
+    for sql in [
+        db::MIGRATION_001_SQL,
+        db::MIGRATION_002_SQL,
+        db::MIGRATION_003_SQL,
+        db::MIGRATION_004_SQL,
+    ] {
+        let canonical = ufpi_study_tracker_lib::normalize_migration_sql(sql);
+        assert!(!canonical.contains('\r'), "normalized SQL must not contain CR");
+    }
+}

@@ -173,4 +173,11 @@ describe.skipIf(!hasMobileUi)("mobile theme, hard negatives, and Android allowli
     expect(java).toContain("ACTION_SHOW_ALARMS");
     expect(java).toContain("ACTION_VIDEO_CAPTURE");
   });
+
+  it("MainActivity.java serves bundled web assets via WebViewAssetLoader instead of file://", () => {
+    const java = readFileSync(mainActivityPath, "utf8");
+    expect(java).toContain("WebViewAssetLoader");
+    expect(java).toContain("https://appassets.androidplatform.net/assets/www/index.html");
+    expect(java).not.toContain("file:///android_asset/");
+  });
 });
