@@ -1,4 +1,4 @@
-import { sanitizeAllowlist } from "../state/lockEngine";
+import { sanitizeAllowlist, validateAttachmentCandidate } from "../state/lockEngine";
 import {
   DEFAULT_DEVICE_NAME,
   type HeartbeatResult,
@@ -171,6 +171,29 @@ export class MonolithLanClient {
   async uploadAttachment(
     input: UploadAttachmentInput
   ): Promise<UploadAttachmentResult> {
+    const cleanBase64 = input.data_base64.replace(/\s+/g, "");
+    const padding = cleanBase64.endsWith("==")
+      ? 2
+      : cleanBase64.endsWith("=")
+        ? 1
+        : 0;
+    const decodedBytes = Math.max(
+      0,
+      Math.floor((cleanBase64.length * 3) / 4) - padding
+    );
+    const validation = validateAttachmentCandidate(
+      input.filename,
+      input.mime_type,
+      decodedBytes
+    );
+    if (!validation.valid) {
+      throw new LanSyncError(
+        validation.error ?? "Invalid attachment candidate.",
+        400,
+        "HTTP_ERROR"
+      );
+    }
+
     const body: Record<string, string> = {
       filename: input.filename,
       mime_type: input.mime_type,
