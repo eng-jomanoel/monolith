@@ -2,19 +2,34 @@ import type {
   AiProviderConfigInput,
   AiProviderConfigView,
   AiProviderKind,
+  BlockerBypassAuditEntry,
+  BlockerConfig,
+  BlockerConfigInput,
+  BlockerStatus,
+  LanInboxItem,
+  LanSyncStatus,
   ScheduleEntry,
-  StubResponse,
 } from "../types/contract";
 import { getWeekdayName } from "../utils/date";
 import { escapeHtml } from "../utils/html";
+import { BlockerSettingsComponent } from "./blockerSettings";
+import { LanSyncCardComponent } from "./lanSyncCard";
 
 export interface SettingsPanelCallbacks {
   onLoadSchedule: () => Promise<ScheduleEntry[]>;
   onSaveSchedule: (entries: ScheduleEntry[]) => Promise<ScheduleEntry[]>;
   onLoadAiProviderConfig: () => Promise<AiProviderConfigView>;
   onSaveAiProviderConfig: (config: AiProviderConfigInput) => Promise<AiProviderConfigView>;
-  onCheckDeadlineBlocker: () => Promise<StubResponse>;
-  onCheckLanSyncStatus: () => Promise<StubResponse>;
+  onLoadBlockerStatus: () => Promise<BlockerStatus>;
+  onLoadBlockerAuditLog: () => Promise<BlockerBypassAuditEntry[]>;
+  onSaveBlockerConfig: (config: BlockerConfigInput) => Promise<BlockerConfig>;
+  onArmBlockerNow: (dryRun?: boolean) => Promise<BlockerStatus>;
+  onLoadLanSyncStatus: () => Promise<LanSyncStatus>;
+  onStartLanSync: (port?: number) => Promise<LanSyncStatus>;
+  onStopLanSync: () => Promise<LanSyncStatus>;
+  onRotateLanSyncToken: () => Promise<LanSyncStatus>;
+  onLoadLanInbox: () => Promise<LanInboxItem[]>;
+  onReadAttachmentDataUrl: (storedPath: string) => Promise<string>;
   onError: (message: string) => void;
 }
 
@@ -26,6 +41,10 @@ const PROVIDER_OPTIONS: readonly { value: AiProviderKind; label: string }[] = [
 
 export class SettingsPanelComponent {
   private readonly el: HTMLElement;
+  private readonly schedulePanelEl: HTMLElement;
+  private readonly providerPanelEl: HTMLElement;
+  private readonly blockerSettings: BlockerSettingsComponent;
+  private readonly lanSyncCard: LanSyncCardComponent;
   private readonly callbacks: SettingsPanelCallbacks;
 
   private entries: ScheduleEntry[] = [];
@@ -35,14 +54,48 @@ export class SettingsPanelComponent {
   private isSavingProvider = false;
   private scheduleSaveMessage = "";
   private providerSaveMessage = "";
-  private stubResults: Record<string, StubResponse> = {};
 
   constructor(callbacks: SettingsPanelCallbacks) {
     this.callbacks = callbacks;
     this.el = document.createElement("section");
     this.el.className = "settings-view hidden";
     this.el.setAttribute("aria-label", "Settings and provider configuration");
-    this.el.addEventListener("click", (event) => {
+
+    this.schedulePanelEl = document.createElement("div");
+    this.schedulePanelEl.className = "panel";
+
+    this.providerPanelEl = document.createElement("div");
+    this.providerPanelEl.className = "panel";
+
+    this.blockerSettings = new BlockerSettingsComponent({
+      onLoadStatus: callbacks.onLoadBlockerStatus,
+      onLoadAuditLog: callbacks.onLoadBlockerAuditLog,
+      onSaveConfig: callbacks.onSaveBlockerConfig,
+      onArmNow: callbacks.onArmBlockerNow,
+      onError: callbacks.onError,
+    });
+
+    this.lanSyncCard = new LanSyncCardComponent({
+      onLoadStatus: callbacks.onLoadLanSyncStatus,
+      onStart: callbacks.onStartLanSync,
+      onStop: callbacks.onStopLanSync,
+      onRotateToken: callbacks.onRotateLanSyncToken,
+      onLoadInbox: callbacks.onLoadLanInbox,
+      onReadAttachmentDataUrl: callbacks.onReadAttachmentDataUrl,
+      onError: callbacks.onError,
+    });
+
+    this.el.append(
+      this.schedulePanelEl,
+      this.providerPanelEl,
+      this.blockerSettings.getElement(),
+      this.lanSyncCard.getElement(),
+    );
+
+    this.schedulePanelEl.addEventListener("click", (event) => {
+      void this.handleClick(event);
+    });
+    this.providerPanelEl.addEventListener("click", (event) => {
       void this.handleClick(event);
     });
   }
@@ -55,31 +108,44 @@ export class SettingsPanelComponent {
     this.el.classList.toggle("hidden", !visible);
   }
 
+  dispose(): void {
+    this.lanSyncCard.dispose();
+  }
+
+  syncBlockerStatus(status: BlockerStatus): void {
+    this.blockerSettings.syncStatus(status);
+  }
+
+  setBlockerAuditLog(entries: BlockerBypassAuditEntry[]): void {
+    this.blockerSettings.setAuditLog(entries);
+  }
+
+  syncLanSyncStatus(status: LanSyncStatus): void {
+    this.lanSyncCard.syncStatus(status);
+  }
+
+  async refreshLanInbox(): Promise<void> {
+    await this.lanSyncCard.refreshInbox();
+  }
+
   async refresh(): Promise<void> {
     this.isLoading = true;
     this.scheduleSaveMessage = "";
     this.providerSaveMessage = "";
-    this.render();
+    this.renderCorePanels();
     try {
       const [loadedSchedule, loadedConfig] = await Promise.all([
         this.callbacks.onLoadSchedule(),
         this.callbacks.onLoadAiProviderConfig(),
+        this.blockerSettings.refresh(),
+        this.lanSyncCard.refresh(),
       ]);
       this.entries = [...loadedSchedule].sort((a, b) => a.weekday - b.weekday);
       this.providerConfig = loadedConfig;
     } finally {
       this.isLoading = false;
-      this.render();
+      this.renderCorePanels();
     }
-  }
-
-  private renderStubMarkup(key: string): string {
-    const res = this.stubResults[key];
-    if (!res) return "";
-    return `<pre class="stub-output">phase: ${res.phase}
-feature: ${escapeHtml(res.feature)}
-status: ${escapeHtml(res.status)}
-message: ${escapeHtml(res.message)}</pre>`;
   }
 
   private renderProviderSection(): string {
@@ -213,7 +279,7 @@ message: ${escapeHtml(res.message)}</pre>`;
     `;
   }
 
-  private render(): void {
+  private renderCorePanels(): void {
     const scheduleContent = this.isLoading
       ? `<div class="empty-state">Loading schedule…</div>`
       : `
@@ -269,49 +335,30 @@ message: ${escapeHtml(res.message)}</pre>`;
         </div>
       `;
 
-    this.el.innerHTML = `
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">Weekly Schedule (Mon–Sun)</h2>
-          <span class="mono">Saves immediately to Today view</span>
-        </div>
-        ${scheduleContent}
+    this.schedulePanelEl.innerHTML = `
+      <div class="panel-header">
+        <h2 class="panel-title">Weekly Schedule (Mon–Sun)</h2>
+        <span class="mono">Saves immediately to Today view</span>
       </div>
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">AI Feynman Gate Provider</h2>
-          <span class="mono">Strict timeout with non-deadlocking fallback</span>
-        </div>
-        ${this.renderProviderSection()}
+      ${scheduleContent}
+    `;
+
+    this.providerPanelEl.innerHTML = `
+      <div class="panel-header">
+        <h2 class="panel-title">AI Feynman Gate Provider</h2>
+        <span class="mono">Strict timeout with non-deadlocking fallback</span>
       </div>
-      <div class="panel">
-        <div class="panel-header">
-          <h2 class="panel-title">Phase 3 Stub Status</h2>
-          <span class="mono">Read-only status (NOT_IMPLEMENTED)</span>
-        </div>
-        <div class="stub-grid">
-          <div class="stub-card">
-            <div class="stub-title">Phase 3 · 20:00 Deadline Blocker</div>
-            <button type="button" class="btn btn-sm" data-action="stub-blocker">Check Status</button>
-            <div data-stub-output="blocker">${this.renderStubMarkup("blocker")}</div>
-          </div>
-          <div class="stub-card">
-            <div class="stub-title">Phase 3 · LAN Sync</div>
-            <button type="button" class="btn btn-sm" data-action="stub-lan">Check Status</button>
-            <div data-stub-output="lan">${this.renderStubMarkup("lan")}</div>
-          </div>
-        </div>
-      </div>
+      ${this.renderProviderSection()}
     `;
   }
 
   private collectEntries(): ScheduleEntry[] | null {
     const next: ScheduleEntry[] = [];
     for (const original of this.entries) {
-      const codeInput = this.el.querySelector<HTMLInputElement>(
+      const codeInput = this.schedulePanelEl.querySelector<HTMLInputElement>(
         `input[data-field="course_code"][data-weekday="${original.weekday}"]`,
       );
-      const labelInput = this.el.querySelector<HTMLInputElement>(
+      const labelInput = this.schedulePanelEl.querySelector<HTMLInputElement>(
         `input[data-field="course_label"][data-weekday="${original.weekday}"]`,
       );
       const course_code = (codeInput?.value ?? "").trim();
@@ -332,13 +379,27 @@ message: ${escapeHtml(res.message)}</pre>`;
   }
 
   private collectProviderConfig(): AiProviderConfigInput | null {
-    const kindEl = this.el.querySelector<HTMLSelectElement>("select[data-provider='provider_kind']");
-    const endpointEl = this.el.querySelector<HTMLInputElement>("input[data-provider='endpoint_url']");
-    const modelEl = this.el.querySelector<HTMLInputElement>("input[data-provider='model']");
-    const timeoutEl = this.el.querySelector<HTMLInputElement>("input[data-provider='timeout_ms']");
-    const apiKeyEl = this.el.querySelector<HTMLInputElement>("input[data-provider='api_key']");
-    const clearKeyEl = this.el.querySelector<HTMLInputElement>("input[data-provider='clear_api_key']");
-    const enabledEl = this.el.querySelector<HTMLInputElement>("input[data-provider='enabled']");
+    const kindEl = this.providerPanelEl.querySelector<HTMLSelectElement>(
+      "select[data-provider='provider_kind']",
+    );
+    const endpointEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='endpoint_url']",
+    );
+    const modelEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='model']",
+    );
+    const timeoutEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='timeout_ms']",
+    );
+    const apiKeyEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='api_key']",
+    );
+    const clearKeyEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='clear_api_key']",
+    );
+    const enabledEl = this.providerPanelEl.querySelector<HTMLInputElement>(
+      "input[data-provider='enabled']",
+    );
 
     const rawKind = kindEl?.value ?? "ollama";
     const provider_kind: AiProviderKind =
@@ -381,13 +442,6 @@ message: ${escapeHtml(res.message)}</pre>`;
     return payload;
   }
 
-  private updateStubSlot(key: string): void {
-    const slot = this.el.querySelector<HTMLElement>(`[data-stub-output="${key}"]`);
-    if (slot) {
-      slot.innerHTML = this.renderStubMarkup(key);
-    }
-  }
-
   private async handleClick(event: MouseEvent): Promise<void> {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
@@ -400,7 +454,7 @@ message: ${escapeHtml(res.message)}</pre>`;
       if (!collected) return;
       this.isSavingSchedule = true;
       this.scheduleSaveMessage = "";
-      this.render();
+      this.renderCorePanels();
       try {
         const saved = await this.callbacks.onSaveSchedule(collected);
         this.entries = [...saved].sort((a, b) => a.weekday - b.weekday);
@@ -409,7 +463,7 @@ message: ${escapeHtml(res.message)}</pre>`;
         /* Error already surfaced via host banner */
       } finally {
         this.isSavingSchedule = false;
-        this.render();
+        this.renderCorePanels();
       }
       return;
     }
@@ -419,7 +473,7 @@ message: ${escapeHtml(res.message)}</pre>`;
       if (!config) return;
       this.isSavingProvider = true;
       this.providerSaveMessage = "";
-      this.render();
+      this.renderCorePanels();
       try {
         this.providerConfig = await this.callbacks.onSaveAiProviderConfig(config);
         this.providerSaveMessage = "AI provider configuration saved.";
@@ -427,24 +481,8 @@ message: ${escapeHtml(res.message)}</pre>`;
         /* Error already surfaced via host banner */
       } finally {
         this.isSavingProvider = false;
-        this.render();
+        this.renderCorePanels();
       }
-      return;
-    }
-
-    try {
-      if (action === "stub-blocker") {
-        this.stubResults.blocker = await this.callbacks.onCheckDeadlineBlocker();
-        this.updateStubSlot("blocker");
-        return;
-      }
-
-      if (action === "stub-lan") {
-        this.stubResults.lan = await this.callbacks.onCheckLanSyncStatus();
-        this.updateStubSlot("lan");
-      }
-    } catch {
-      /* Error already surfaced via host banner */
     }
   }
 }
