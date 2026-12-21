@@ -1,11 +1,12 @@
 pub mod attachments;
+pub mod blocker;
 pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod export;
 pub mod feynman;
+pub mod lan_sync;
 pub mod models;
-pub mod stubs;
 
 use tauri::Manager;
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -30,6 +31,12 @@ fn build_migrations() -> Vec<Migration> {
             version: 3,
             description: "ai_provider_config",
             sql: db::MIGRATION_003_SQL,
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 4,
+            description: "sync_blocker",
+            sql: db::MIGRATION_004_SQL,
             kind: MigrationKind::Up,
         },
     ]
@@ -76,7 +83,15 @@ pub fn run() {
             commands::get_ai_provider_config,
             commands::update_ai_provider_config,
             commands::deadline_blocker_arm,
+            commands::deadline_blocker_status,
+            commands::deadline_blocker_update_config,
+            commands::deadline_blocker_bypass,
+            commands::deadline_blocker_audit_log,
             commands::lan_sync_start,
+            commands::lan_sync_stop,
+            commands::lan_sync_status,
+            commands::lan_sync_rotate_token,
+            commands::lan_sync_inbox_list,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
