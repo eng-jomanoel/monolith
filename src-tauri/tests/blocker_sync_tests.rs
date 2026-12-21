@@ -506,7 +506,12 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
     assert_eq!(inbox[0].source_device, "Samsung Galaxy A36");
     let stored_path = Path::new(&inbox[0].stored_path);
     assert!(stored_path.exists());
-    assert!(stored_path.starts_with(app_data_dir.join("attachments").join("2026-12-21")));
+    let canonical_stored =
+        std::fs::canonicalize(stored_path).expect("canonicalize stored attachment path");
+    let canonical_expected_dir =
+        std::fs::canonicalize(app_data_dir.join("attachments").join("2026-12-21"))
+            .expect("canonicalize expected attachment dir");
+    assert!(canonical_stored.starts_with(&canonical_expected_dir));
 
     let session_after_attach = db::get_session_by_date(&pool, "2026-12-21")
         .await
