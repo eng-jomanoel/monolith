@@ -105,6 +105,49 @@ async fn migration_idempotency_and_exact_14_sessions_columns() {
     assert_eq!(schedule[4].course_code, "MOCK");
     assert_eq!(schedule[5].course_code, "BUFFER");
     assert_eq!(schedule[6].course_code, "RESET");
+
+    // Verify 003_ai_provider_config.sql creates ai_provider_config and seeds id = 1 idempotently.
+    assert!(
+        !db::MIGRATION_003_SQL.trim().is_empty(),
+        "MIGRATION_003_SQL must be non-empty"
+    );
+    let ai_rows = sqlx::query(
+        "SELECT id, provider_kind, endpoint_url, model, timeout_ms, api_key, enabled \
+         FROM ai_provider_config",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query ai_provider_config");
+    assert_eq!(
+        ai_rows.len(),
+        1,
+        "ai_provider_config must contain exactly one seeded row after repeated apply_schema"
+    );
+    assert_eq!(ai_rows[0].get::<i64, _>("id"), 1);
+    assert_eq!(ai_rows[0].get::<String, _>("provider_kind"), "ollama");
+    assert_eq!(
+        ai_rows[0].get::<String, _>("endpoint_url"),
+        "http://127.0.0.1:11434"
+    );
+    assert_eq!(
+        ai_rows[0].get::<String, _>("model"),
+        "qwen2.5:7b-instruct"
+    );
+    assert_eq!(ai_rows[0].get::<i64, _>("timeout_ms"), 25000);
+    assert_eq!(ai_rows[0].get::<String, _>("api_key"), "");
+    assert_eq!(ai_rows[0].get::<i64, _>("enabled"), 1);
+
+    // Verify CHECK (id = 1) rejects inserting a second config row.
+    let second_insert = sqlx::query(
+        "INSERT INTO ai_provider_config (id, provider_kind, endpoint_url, model, timeout_ms, api_key, enabled) \
+         VALUES (2, 'ollama', 'http://127.0.0.1:11434', 'qwen2.5:7b-instruct', 25000, '', 1)",
+    )
+    .execute(&pool)
+    .await;
+    assert!(
+        second_insert.is_err(),
+        "ai_provider_config CHECK (id = 1) must reject id = 2"
+    );
 }
 
 #[tokio::test]
@@ -402,45 +445,67 @@ async fn lifecycle_guards_timer_draft_done_and_immutable_terminals() {
     assert_eq!(saved.report_syntax, ReportSyntax::Latex);
     assert_eq!(saved.next_problem_pointer, "Hibbeler 6.18");
 
-    // mark_session_done rejects empty/whitespace pointer.
+    // mark_session_done rejects empty/whitespace pointer even with override.
     let empty_ptr = MarkDonePayload {
         date: "2026-12-21".to_string(),
         actual_minutes: 55,
         report_syntax: ReportSyntax::Latex,
         report_text: "notes".to_string(),
         next_problem_pointer: "   ".to_string(),
+        manual_gate_override: true,
+        override_reason: String::new(),
     };
     assert!(matches!(
         engine::mark_session_done(&pool, today, &empty_ptr).await,
         Err(AppError::Validation(_))
     ));
 
-    // mark_session_done rejects wrong date.
+    // mark_session_done rejects wrong date even with override.
     let wrong_date = MarkDonePayload {
         date: "2026-12-22".to_string(),
         actual_minutes: 55,
         report_syntax: ReportSyntax::Latex,
         report_text: "notes".to_string(),
         next_problem_pointer: "Hibbeler 6.20".to_string(),
+        manual_gate_override: true,
+        override_reason: String::new(),
     };
     assert!(matches!(
         engine::mark_session_done(&pool, today, &wrong_date).await,
         Err(AppError::Validation(_))
     ));
 
-    // Valid mark_session_done transitions to DONE.
+    // mark_session_done without Feynman PASS and without override is rejected.
+    let no_override = MarkDonePayload {
+        date: "2026-12-21".to_string(),
+        actual_minutes: 60,
+        report_syntax: ReportSyntax::Typst,
+        report_text: "sigma = (M y) / I".to_string(),
+        next_problem_pointer: "Hibbeler 6.20".to_string(),
+        manual_gate_override: false,
+        override_reason: String::new(),
+    };
+    assert!(matches!(
+        engine::mark_session_done(&pool, today, &no_override).await,
+        Err(AppError::Validation(_))
+    ));
+
+    // Valid mark_session_done with explicit manual override transitions to DONE.
     let done_payload = MarkDonePayload {
         date: "2026-12-21".to_string(),
         actual_minutes: 60,
         report_syntax: ReportSyntax::Typst,
         report_text: "sigma = (M y) / I".to_string(),
         next_problem_pointer: "Hibbeler 6.20".to_string(),
+        manual_gate_override: true,
+        override_reason: String::new(),
     };
     let done = engine::mark_session_done(&pool, today, &done_payload)
         .await
         .unwrap();
     assert_eq!(done.status, SessionStatus::Done);
     assert_eq!(done.actual_minutes, 60);
+    assert_eq!(done.bypass_used, 1);
 
     // Terminal DONE rejects every mutation.
     assert!(matches!(
@@ -689,24 +754,27 @@ async fn exports_json_and_markdown_and_phase_stubs() {
     assert!(md_content.contains("CEM/CT024"));
     assert!(md_content.contains("Beer Ch.4 Eq.4.1"));
 
-    // Verify all 3 Phase 2/3 stubs return NOT_IMPLEMENTED metadata.
-    let s2 = stubs::phase2_run_feynman_gate("2026-12-21");
-    assert_eq!(s2.phase, 2);
-    assert_eq!(s2.feature, "ai_feynman_gate");
-    assert_eq!(s2.status, StubStatus::NotImplemented);
-
-    let s3_blocker = stubs::phase3_check_deadline_blocker();
+    // Verify Phase 3 stubs return NOT_IMPLEMENTED metadata.
+    let s3_blocker = stubs::deadline_blocker_arm();
     assert_eq!(s3_blocker.phase, 3);
-    assert_eq!(s3_blocker.feature, "deadline_blocker");
+    assert!(
+        s3_blocker.feature.contains("deadline_blocker"),
+        "unexpected blocker feature: {}",
+        s3_blocker.feature
+    );
     assert_eq!(s3_blocker.status, StubStatus::NotImplemented);
 
-    let s3_lan = stubs::phase3_lan_sync_status();
+    let s3_lan = stubs::lan_sync_start();
     assert_eq!(s3_lan.phase, 3);
-    assert_eq!(s3_lan.feature, "lan_sync");
+    assert!(
+        s3_lan.feature.contains("lan_sync"),
+        "unexpected lan sync feature: {}",
+        s3_lan.feature
+    );
     assert_eq!(s3_lan.status, StubStatus::NotImplemented);
 
     // Check serialized JSON matches contract enum strings exactly.
-    let stub_json = serde_json::to_value(&s2).unwrap();
+    let stub_json = serde_json::to_value(&s3_blocker).unwrap();
     assert_eq!(stub_json["status"], "NOT_IMPLEMENTED");
-    assert_eq!(stub_json["phase"], 2);
+    assert_eq!(stub_json["phase"], 3);
 }
