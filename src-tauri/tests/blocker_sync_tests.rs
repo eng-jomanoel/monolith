@@ -584,3 +584,74 @@ async fn earned_saturday_stays_off_after_cutoff() {
     assert!(!status.lock_active);
     assert!(!status.deadline_triggered);
 }
+
+#[tokio::test]
+async fn restart_preserves_minutes_settings_and_only_todays_bypass() {
+    let (tmp, pool, _) = setup_env().await;
+    let today = d("2026-12-21");
+    let config = blocker_config_input("17:00", "18:00", true);
+    blocker::update_config(&pool, &config).await.unwrap();
+    engine::get_today_context(&pool, today).await.unwrap();
+    engine::start_session(&pool, today).await.unwrap();
+    engine::update_session_timer(&pool, today, 12).await.unwrap();
+    engine::update_session_timer(&pool, today, 10).await.unwrap();
+    let cutoff = blocker::evaluate_blocker_tick(&pool, today, t("18:01"), false, Some(vec![]))
+        .await.unwrap();
+    assert!(cutoff.lock_active);
+    pool.close().await;
+
+    let path = tmp.path().join("config").join("study_tracker.db");
+    let pool = db::init_pool(&path).await.unwrap();
+    let restored = engine::get_today_context(&pool, today).await.unwrap().session;
+    assert_eq!(restored.actual_minutes, 12);
+    assert_eq!(restored.deadline_triggered, 1);
+    let cutoff = blocker::evaluate_blocker_tick(&pool, today, t("18:02"), false, Some(vec![]))
+        .await.unwrap();
+    assert!(cutoff.lock_active && cutoff.dry_run);
+    blocker::record_emergency_bypass(
+        &pool, today, &bypass_payload(EMERGENCY_BYPASS_PHRASE, "urgent"),
+    ).await.unwrap();
+    pool.close().await;
+
+    let pool = db::init_pool(&path).await.unwrap();
+    let unlocked = blocker::evaluate_current_day(&pool, today, t("18:05")).await.unwrap();
+    assert_eq!(unlocked.phase, BlockerPhase::Bypassed);
+    assert!(!unlocked.lock_active);
+    let tomorrow = d("2026-12-22");
+    let warning = blocker::evaluate_current_day(&pool, tomorrow, t("17:05")).await.unwrap();
+    assert_eq!(warning.phase, BlockerPhase::SoftWarning);
+    assert!(!warning.bypass_used);
+    let locked = blocker::evaluate_blocker_tick(&pool, tomorrow, t("18:00"), false, Some(vec![]))
+        .await.unwrap();
+    assert_eq!(locked.phase, BlockerPhase::HardCutoff);
+    assert!(locked.lock_active);
+}
+
+#[tokio::test]
+async fn failed_audit_rolls_back_bypass_flag() {
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-21");
+    engine::get_today_context(&pool, day).await.unwrap();
+    sqlx::query("CREATE TRIGGER audit_failure BEFORE INSERT ON blocker_bypass_audit
+                 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .execute(&pool).await.unwrap();
+    let result = blocker::record_emergency_bypass(
+        &pool, day, &bypass_payload(EMERGENCY_BYPASS_PHRASE, "urgent"),
+    ).await;
+    assert!(result.is_err());
+    let session = engine::get_today_context(&pool, day).await.unwrap().session;
+    assert_eq!(session.bypass_used, 0);
+    assert!(!db::has_blocker_bypass_for_date(&pool, &day.to_string()).await.unwrap());
+}
+
+#[tokio::test]
+async fn simultaneous_resume_and_poll_open_one_session() {
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-22");
+    let (a, b) = tokio::join!(
+        engine::get_today_context(&pool, day),
+        blocker::evaluate_current_day(&pool, day, t("10:00")),
+    );
+    assert_eq!(a.unwrap().session.date, b.unwrap().date);
+    assert_eq!(db::get_all_sessions_desc(&pool).await.unwrap().len(), 1);
+}

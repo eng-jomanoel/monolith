@@ -229,8 +229,15 @@ pub async fn get_today_context(
                 deadline_triggered: 0,
                 bypass_used: 0,
             };
-            db::insert_session(pool, &new_session).await?;
-            (new_session, default_re_entry)
+            // A resume poll and a background tick may open the same day.
+            match db::insert_session(pool, &new_session).await {
+                Ok(()) => (new_session, default_re_entry),
+                Err(err) => {
+                    let existing = db::get_session_by_date(pool, &today_str).await?.ok_or(err)?;
+                    let auto = existing.mode == SessionMode::ReEntry && default_re_entry;
+                    (existing, auto)
+                }
+            }
         }
     };
 
@@ -321,7 +328,7 @@ pub async fn update_session_timer(
     let _ = require_mutable_session(pool, &today_str).await?;
 
     let clamped = actual_minutes.max(0);
-    sqlx::query("UPDATE sessions SET actual_minutes = ?1 WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS')")
+    sqlx::query("UPDATE sessions SET actual_minutes = MAX(COALESCE(actual_minutes, 0), ?1) WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(clamped)
         .bind(&today_str)
         .execute(pool)
@@ -436,7 +443,7 @@ pub async fn mark_session_done(
     let changed = sqlx::query(
         "UPDATE sessions
          SET status = 'DONE',
-             actual_minutes = ?1,
+             actual_minutes = MAX(COALESCE(actual_minutes, 0), ?1),
              report_syntax = ?2,
              report_text = ?3,
              next_problem_pointer = ?4,

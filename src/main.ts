@@ -98,9 +98,14 @@ class StudyTrackerApp {
       window.clearInterval(this.pollTimer);
     }
     const resume = () => {
-      if (!document.hidden) void this.pollPhase3Status();
+      if (!document.hidden) {
+        this.timerPanel.reconcile();
+        void this.pollPhase3Status();
+      }
     };
     window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("pagehide", () => this.timerPanel.dispose());
     document.addEventListener("visibilitychange", resume);
     this.pollTimer = window.setInterval(() => {
       void this.pollPhase3Status();
@@ -211,6 +216,7 @@ class StudyTrackerApp {
 
     this.bookmarkCard = new BookmarkCardComponent();
     this.timerPanel = new TimerPanelComponent({
+      onDayChanged: () => { void this.pollPhase3Status(); },
       onStartSession: async () => {
         try {
           const updated = await startSession(this.context?.session.date);
@@ -225,7 +231,11 @@ class StudyTrackerApp {
       onUpdateTimer: async (actualMinutes) => {
         try {
           const updated = await updateSessionTimer(actualMinutes, this.context?.session.date);
-          this.applySessionUpdate(updated);
+          const current = this.context?.session;
+          // A late timer reply must not replace newer feedback or reopen a completed session.
+          if (current && current.date === updated.date && current.status === "IN_PROGRESS") {
+            current.actual_minutes = Math.max(current.actual_minutes, updated.actual_minutes);
+          }
         } catch (err: unknown) {
           this.reportError(err);
         }

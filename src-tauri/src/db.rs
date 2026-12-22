@@ -505,14 +505,6 @@ pub async fn set_session_deadline_triggered(
     Ok(())
 }
 
-pub async fn set_session_bypass_used(pool: &SqlitePool, date: &str) -> Result<(), AppError> {
-    sqlx::query("UPDATE sessions SET bypass_used = 1 WHERE date = ?1 AND status IN ('PENDING','IN_PROGRESS')")
-        .bind(date)
-        .execute(pool)
-        .await?;
-    Ok(())
-}
-
 fn clean_string_list(items: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut cleaned = Vec::new();
@@ -638,6 +630,18 @@ pub async fn insert_blocker_bypass_audit(
     reason: &str,
     created_at: &str,
 ) -> Result<BlockerBypassAuditEntry, AppError> {
+    // A restart must never leave a bypass flag without its dated audit entry.
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query(
+        "UPDATE sessions SET bypass_used = 1
+         WHERE date = ?1 AND status IN ('PENDING','IN_PROGRESS')",
+    )
+    .bind(date)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::ImmutableSession("Session is no longer open.".into()));
+    }
     let result = sqlx::query(
         "INSERT INTO blocker_bypass_audit (date, confirmation_phrase, reason, created_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -646,9 +650,10 @@ pub async fn insert_blocker_bypass_audit(
     .bind(confirmation_phrase)
     .bind(reason)
     .bind(created_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
+    tx.commit().await?;
     let id = result.last_insert_rowid();
     Ok(BlockerBypassAuditEntry {
         id,

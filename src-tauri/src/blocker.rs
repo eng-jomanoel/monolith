@@ -281,6 +281,17 @@ fn ensure_hosts_block(_domains: &[String]) -> (bool, bool) {
 // Serialize background ticks, foreground polling and configuration changes.
 static BLOCKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+pub async fn release_on_exit(pool: &SqlitePool) -> Result<(), AppError> {
+    let _guard = BLOCKER_LOCK.lock().await;
+    if !db::get_blocker_config(pool).await?.dry_run {
+        let (active, denied) = remove_hosts_block_if_present();
+        if active || denied {
+            return Err(AppError::Validation("Could not remove the managed hosts block.".into()));
+        }
+    }
+    Ok(())
+}
+
 pub async fn update_config(
     pool: &SqlitePool,
     input: &crate::models::BlockerConfigInput,
@@ -352,8 +363,10 @@ pub async fn evaluate_blocker_tick(
                 SessionStatus::Pending | SessionStatus::InProgress
             )
         {
-            db::set_session_deadline_triggered(pool, &today_str).await?;
-            deadline_triggered = true;
+            if !deadline_triggered {
+                db::set_session_deadline_triggered(pool, &today_str).await?;
+                deadline_triggered = true;
+            }
 
             let running = running_processes_override.unwrap_or_else(list_running_processes);
             let matched = match_blocked_processes(
@@ -431,7 +444,6 @@ pub async fn record_emergency_bypass(
         )));
     }
 
-    db::set_session_bypass_used(pool, &today_str).await?;
     let created_at = Utc::now().to_rfc3339();
     let audit_entry = db::insert_blocker_bypass_audit(
         pool,
