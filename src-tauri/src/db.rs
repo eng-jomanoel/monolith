@@ -234,12 +234,16 @@ pub async fn update_attached_images(
     images: &[AttachedImage],
 ) -> Result<SessionRecord, AppError> {
     let attached_json = serde_json::to_string(images)?;
-    sqlx::query("UPDATE sessions SET attached_images = ?1 WHERE date = ?2")
+    let changed = sqlx::query("UPDATE sessions SET attached_images = ?1, ai_verdict = 'NOT_RUN', ai_feedback = ''
+         WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(&attached_json)
         .bind(date)
         .execute(pool)
         .await?;
 
+    if changed.rows_affected() != 1 {
+        return Err(AppError::Validation("Session is no longer open.".into()));
+    }
     get_session_by_date(pool, date)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
@@ -436,50 +440,33 @@ pub async fn update_ai_provider_config(
     get_ai_provider_config(pool).await
 }
 
+// Compare the evaluated inputs in the write itself. Never hold a database
+// transaction open while waiting for a provider.
 pub async fn update_session_ai_result(
     pool: &SqlitePool,
-    date: &str,
+    evaluated: &SessionRecord,
     verdict: AiVerdict,
     feedback_json: &str,
 ) -> Result<SessionRecord, AppError> {
-    sqlx::query(
-        "UPDATE sessions
-         SET ai_verdict = ?1, ai_feedback = ?2
-         WHERE date = ?3",
+    let row = sqlx::query(
+        "UPDATE sessions SET ai_verdict = ?1, ai_feedback = ?2
+         WHERE date = ?3 AND status = 'IN_PROGRESS'
+           AND report_syntax = ?4 AND report_text = ?5 AND mode = ?6
+           AND attached_images = ?7 AND ai_feedback = ?8 AND ai_verdict = 'NOT_RUN'
+         RETURNING *",
     )
     .bind(verdict.as_str())
     .bind(feedback_json)
-    .bind(date)
-    .execute(pool)
-    .await?;
-
-    get_session_by_date(pool, date)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
-}
-
-pub async fn update_session_ai_feedback_override(
-    pool: &SqlitePool,
-    date: &str,
-    verdict: AiVerdict,
-    feedback_json: &str,
-    bypass_used: i64,
-) -> Result<SessionRecord, AppError> {
-    sqlx::query(
-        "UPDATE sessions
-         SET ai_verdict = ?1, ai_feedback = ?2, bypass_used = ?3
-         WHERE date = ?4",
-    )
-    .bind(verdict.as_str())
-    .bind(feedback_json)
-    .bind(bypass_used)
-    .bind(date)
-    .execute(pool)
-    .await?;
-
-    get_session_by_date(pool, date)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
+    .bind(&evaluated.date)
+    .bind(evaluated.report_syntax.as_str())
+    .bind(&evaluated.report_text)
+    .bind(evaluated.mode.as_str())
+    .bind(serde_json::to_string(&evaluated.attached_images)?)
+    .bind(&evaluated.ai_feedback)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::Validation("Session changed during evaluation. Run the gate again.".into()))?;
+    row_to_session(&row)
 }
 
 pub async fn save_feynman_input_state(
@@ -489,28 +476,29 @@ pub async fn save_feynman_input_state(
     report_text: &str,
     status: SessionStatus,
 ) -> Result<SessionRecord, AppError> {
-    sqlx::query(
+    let row = sqlx::query(
         "UPDATE sessions
-         SET report_syntax = ?1, report_text = ?2, status = ?3
-         WHERE date = ?4",
+         SET report_syntax = ?1, report_text = ?2, status = ?3, ai_verdict = 'NOT_RUN',
+             ai_feedback = CASE WHEN report_syntax = ?1 AND report_text = ?2
+                                THEN ai_feedback ELSE '' END
+         WHERE date = ?4 AND status IN ('PENDING','IN_PROGRESS')
+         RETURNING *",
     )
     .bind(report_syntax.as_str())
     .bind(report_text)
     .bind(status.as_str())
     .bind(date)
-    .execute(pool)
-    .await?;
-
-    get_session_by_date(pool, date)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::Validation("Session is no longer open.".into()))?;
+    row_to_session(&row)
 }
 
 pub async fn set_session_deadline_triggered(
     pool: &SqlitePool,
     date: &str,
 ) -> Result<(), AppError> {
-    sqlx::query("UPDATE sessions SET deadline_triggered = 1 WHERE date = ?1")
+    sqlx::query("UPDATE sessions SET deadline_triggered = 1 WHERE date = ?1 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(date)
         .execute(pool)
         .await?;
@@ -518,7 +506,7 @@ pub async fn set_session_deadline_triggered(
 }
 
 pub async fn set_session_bypass_used(pool: &SqlitePool, date: &str) -> Result<(), AppError> {
-    sqlx::query("UPDATE sessions SET bypass_used = 1 WHERE date = ?1")
+    sqlx::query("UPDATE sessions SET bypass_used = 1 WHERE date = ?1 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(date)
         .execute(pool)
         .await?;

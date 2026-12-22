@@ -97,6 +97,11 @@ class StudyTrackerApp {
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer);
     }
+    const resume = () => {
+      if (!document.hidden) void this.pollPhase3Status();
+    };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
     this.pollTimer = window.setInterval(() => {
       void this.pollPhase3Status();
     }, PHASE3_POLL_INTERVAL_MS);
@@ -109,6 +114,14 @@ class StudyTrackerApp {
     ]);
 
     if (blockerResult.status === "fulfilled") {
+      if (this.context && blockerResult.value.date !== this.context.session.date) {
+        try {
+          await this.reloadTodayContext(false);
+        } catch (err) {
+          this.reportError(err);
+          return;
+        }
+      }
       this.blockerBanner.sync(blockerResult.value);
       this.settingsPanel.syncBlockerStatus(blockerResult.value);
     }
@@ -200,7 +213,7 @@ class StudyTrackerApp {
     this.timerPanel = new TimerPanelComponent({
       onStartSession: async () => {
         try {
-          const updated = await startSession();
+          const updated = await startSession(this.context?.session.date);
           this.applySessionUpdate(updated);
           this.clearError();
           void this.refreshBlockerStatusNow();
@@ -211,7 +224,7 @@ class StudyTrackerApp {
       },
       onUpdateTimer: async (actualMinutes) => {
         try {
-          const updated = await updateSessionTimer(actualMinutes);
+          const updated = await updateSessionTimer(actualMinutes, this.context?.session.date);
           this.applySessionUpdate(updated);
         } catch (err: unknown) {
           this.reportError(err);
@@ -500,7 +513,7 @@ class StudyTrackerApp {
   }
 
   private applySessionUpdate(updated: SessionRecord, forceReplaceFields = false): void {
-    if (!this.context) return;
+    if (!this.context || this.context.session.date !== updated.date) return;
     this.context = {
       ...this.context,
       session: updated,
@@ -511,7 +524,9 @@ class StudyTrackerApp {
   }
 
   private async reloadTodayContext(forceReplaceFields: boolean): Promise<void> {
+    const previous = this.context?.session.date;
     const refreshed = await getTodayContext();
+    if (previous !== this.context?.session.date) return;
     this.context = refreshed;
     this.renderContext(forceReplaceFields);
   }
@@ -529,7 +544,8 @@ class StudyTrackerApp {
   private async handleModeChange(mode: SessionMode): Promise<void> {
     if (!this.context) return;
     try {
-      const updated = await setSessionMode(mode);
+      const updated = await setSessionMode(mode, this.context.session.date);
+      if (updated.date !== this.context.session.date) return;
       this.context = {
         ...this.context,
         session: updated,

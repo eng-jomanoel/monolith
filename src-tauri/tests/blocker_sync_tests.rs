@@ -569,3 +569,18 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         "server must stop accepting connections after shutdown"
     );
 }
+
+#[tokio::test]
+async fn earned_saturday_stays_off_after_cutoff() {
+    let (_tmp, pool, _) = setup_env().await;
+    for day in 21..=25 {
+        let today = d(&format!("2026-12-{day}"));
+        engine::get_today_context(&pool, today).await.unwrap();
+        sqlx::query("UPDATE sessions SET status = 'DONE' WHERE date = ?1")
+            .bind(today.to_string()).execute(&pool).await.unwrap();
+    }
+    let status = blocker::evaluate_current_day(&pool, d("2026-12-26"), t("20:01")).await.unwrap();
+    assert_eq!(status.phase, BlockerPhase::OffDay);
+    assert!(!status.lock_active);
+    assert!(!status.deadline_triggered);
+}

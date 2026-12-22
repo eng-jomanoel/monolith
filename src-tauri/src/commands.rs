@@ -113,18 +113,40 @@ pub async fn get_today_context(
     engine::get_today_context(&state.pool, today).await
 }
 
+// Older callers omit expected_date. The desktop supplies its displayed day
+// so delayed commands cannot start or update the following day's session.
+fn checked_day(today: NaiveDate, expected_date: Option<String>) -> Result<NaiveDate, AppError> {
+    if expected_date.is_some_and(|date| date != engine::format_date(today)) {
+        return Err(AppError::Validation("The session date changed. Refresh Today.".into()));
+    }
+    Ok(today)
+}
+
+#[cfg(test)]
+#[test]
+fn stale_timer_day_is_rejected() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+    assert!(checked_day(day, Some("2026-12-21".into())).is_err());
+    assert_eq!(checked_day(day, Some(day.to_string())).unwrap(), day);
+    assert_eq!(checked_day(day, None).unwrap(), day);
+}
+
 #[tauri::command]
 pub async fn set_session_mode(
     state: State<'_, AppState>,
     mode: SessionMode,
+    expected_date: Option<String>,
 ) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
+    let today = checked_day(state.active_today()?, expected_date)?;
     engine::set_session_mode(&state.pool, today, mode).await
 }
 
 #[tauri::command]
-pub async fn start_session(state: State<'_, AppState>) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
+pub async fn start_session(
+    state: State<'_, AppState>,
+    expected_date: Option<String>,
+) -> Result<SessionRecord, AppError> {
+    let today = checked_day(state.active_today()?, expected_date)?;
     engine::start_session(&state.pool, today).await
 }
 
@@ -132,8 +154,9 @@ pub async fn start_session(state: State<'_, AppState>) -> Result<SessionRecord, 
 pub async fn update_session_timer(
     state: State<'_, AppState>,
     actual_minutes: i64,
+    expected_date: Option<String>,
 ) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
+    let today = checked_day(state.active_today()?, expected_date)?;
     engine::update_session_timer(&state.pool, today, actual_minutes).await
 }
 
@@ -155,7 +178,7 @@ pub async fn mark_session_done(
     let session = engine::mark_session_done(&state.pool, today, &payload).await?;
 
     if let Ok(mut status) =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), false, None).await
+        blocker::evaluate_current_day(&state.pool, today, Local::now().time()).await
     {
         status.armed = state.is_blocker_armed();
         state.store_blocker_status(&status);
@@ -269,7 +292,7 @@ pub async fn deadline_blocker_arm(
             hosts_block_enabled: existing.hosts_block_enabled,
             blocked_domains: existing.blocked_domains,
         };
-        let _ = db::update_blocker_config(&state.pool, &updated_input).await?;
+        let _ = blocker::update_config(&state.pool, &updated_input).await?;
     }
 
     let previous = state
@@ -301,7 +324,7 @@ pub async fn deadline_blocker_arm(
                         .and_then(|g| *g)
                         .unwrap_or_else(engine::local_today);
                     if let Ok(mut status) =
-                        blocker::evaluate_blocker_tick(&pool, today, Local::now().time(), false, None).await
+                        blocker::evaluate_current_day(&pool, today, Local::now().time()).await
                     {
                         status.armed = true;
                         if let Ok(mut guard) = last_status.lock() {
@@ -325,12 +348,8 @@ pub async fn deadline_blocker_arm(
     }
 
     let today = state.active_today()?;
-    let is_buffer_off = engine::get_today_context(&state.pool, today)
-        .await
-        .map(|ctx| ctx.is_buffer_off)
-        .unwrap_or(false);
     let mut status =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), is_buffer_off, None)
+        blocker::evaluate_current_day(&state.pool, today, Local::now().time())
             .await?;
     status.armed = true;
     state.store_blocker_status(&status);
@@ -342,12 +361,8 @@ pub async fn deadline_blocker_status(
     state: State<'_, AppState>,
 ) -> Result<BlockerStatus, AppError> {
     let today = state.active_today()?;
-    let is_buffer_off = engine::get_today_context(&state.pool, today)
-        .await
-        .map(|ctx| ctx.is_buffer_off)
-        .unwrap_or(false);
     let mut status =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), is_buffer_off, None)
+        blocker::evaluate_current_day(&state.pool, today, Local::now().time())
             .await?;
     status.armed = state.is_blocker_armed();
     state.store_blocker_status(&status);
@@ -359,10 +374,10 @@ pub async fn deadline_blocker_update_config(
     state: State<'_, AppState>,
     config: BlockerConfigInput,
 ) -> Result<BlockerConfig, AppError> {
-    let updated = db::update_blocker_config(&state.pool, &config).await?;
+    let updated = blocker::update_config(&state.pool, &config).await?;
     let today = state.active_today()?;
     if let Ok(mut status) =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), false, None).await
+        blocker::evaluate_current_day(&state.pool, today, Local::now().time()).await
     {
         status.armed = state.is_blocker_armed();
         state.store_blocker_status(&status);

@@ -43,16 +43,16 @@ export function getTodayContext(overrideDate?: string): Promise<TodayContext> {
   return invoke<TodayContext>(IPC_COMMANDS.getTodayContext, { overrideDate });
 }
 
-export function setSessionMode(mode: SessionMode): Promise<SessionRecord> {
-  return invoke<SessionRecord>(IPC_COMMANDS.setSessionMode, { mode });
+export function setSessionMode(mode: SessionMode, expectedDate?: string): Promise<SessionRecord> {
+  return invoke<SessionRecord>(IPC_COMMANDS.setSessionMode, { mode, expectedDate });
 }
 
-export function startSession(): Promise<SessionRecord> {
-  return invoke<SessionRecord>(IPC_COMMANDS.startSession, {});
+export function startSession(expectedDate?: string): Promise<SessionRecord> {
+  return invoke<SessionRecord>(IPC_COMMANDS.startSession, { expectedDate });
 }
 
-export function updateSessionTimer(actualMinutes: number): Promise<SessionRecord> {
-  return invoke<SessionRecord>(IPC_COMMANDS.updateSessionTimer, { actualMinutes });
+export function updateSessionTimer(actualMinutes: number, expectedDate?: string): Promise<SessionRecord> {
+  return invoke<SessionRecord>(IPC_COMMANDS.updateSessionTimer, { actualMinutes, expectedDate });
 }
 
 export function saveSessionDraft(payload: SaveDraftPayload): Promise<SessionRecord> {

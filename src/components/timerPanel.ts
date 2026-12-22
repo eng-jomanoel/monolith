@@ -77,6 +77,10 @@ export class TimerPanelComponent {
       this.sessionMode !== session.mode ||
       this.targetMinutes !== session.target_minutes;
 
+    if (this.sessionDate !== session.date) {
+      this.clearTicker();
+      this.isRunning = false;
+    }
     this.sessionDate = session.date;
     this.sessionMode = session.mode;
     this.targetMinutes = session.target_minutes;
@@ -197,8 +201,9 @@ export class TimerPanelComponent {
     this.isBusy = true;
     this.render();
     try {
+      const day = this.sessionDate;
       await this.callbacks.onStartSession();
-      if (this.isTerminal()) return;
+      if (this.isTerminal() || day !== this.sessionDate) return;
       this.isRunning = true;
       this.secondsSinceSync = 0;
       this.clearTicker();
