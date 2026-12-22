@@ -233,20 +233,37 @@ pub async fn update_attached_images(
     date: &str,
     images: &[AttachedImage],
 ) -> Result<SessionRecord, AppError> {
-    let attached_json = serde_json::to_string(images)?;
-    let changed = sqlx::query("UPDATE sessions SET attached_images = ?1, ai_verdict = 'NOT_RUN', ai_feedback = ''
-         WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS')")
-        .bind(&attached_json)
-        .bind(date)
-        .execute(pool)
-        .await?;
+    Ok(persist_images(pool, date, images, None).await?.0)
+}
 
-    if changed.rows_affected() != 1 {
-        return Err(AppError::Validation("Session is no longer open.".into()));
-    }
-    get_session_by_date(pool, date)
-        .await?
-        .ok_or_else(|| AppError::NotFound(format!("session not found for date {date}")))
+pub(crate) async fn persist_images(
+    pool: &SqlitePool,
+    date: &str,
+    images: &[AttachedImage],
+    source: Option<&str>,
+) -> Result<(SessionRecord, Option<LanInboxItem>), AppError> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "UPDATE sessions SET attached_images = ?1, ai_verdict = 'NOT_RUN', ai_feedback = ''
+         WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS') RETURNING *",
+    )
+    .bind(serde_json::to_string(images)?)
+    .bind(date)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| AppError::ImmutableSession("Session is no longer open.".into()))?;
+    let session = row_to_session(&row)?;
+    let inbox = if let Some(device) = source {
+        let image = images.last().ok_or_else(|| AppError::Validation("Missing photo.".into()))?;
+        Some(insert_lan_inbox_item(
+            &mut *tx, date, &image.filename, &image.stored_path, &image.mime_type,
+            image.size_bytes as i64, device, &image.created_at,
+        ).await?)
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok((session, inbox))
 }
 
 pub async fn get_weekly_schedule(pool: &SqlitePool) -> Result<Vec<ScheduleEntry>, AppError> {
@@ -801,8 +818,8 @@ pub async fn record_lan_heartbeat(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn insert_lan_inbox_item(
-    pool: &SqlitePool,
+pub async fn insert_lan_inbox_item<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Sqlite>,
     date: &str,
     filename: &str,
     stored_path: &str,

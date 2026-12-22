@@ -134,19 +134,20 @@ class StudyTrackerApp {
     if (lanResult.status === "fulfilled") {
       const lanStatus = lanResult.value;
       const prevCount = this.lastInboxCount;
-      this.lastInboxCount = lanStatus.inbox_count;
       this.settingsPanel.syncLanSyncStatus(lanStatus);
 
-      if (prevCount !== null && lanStatus.inbox_count > prevCount) {
+      if (lanStatus.inbox_count > (prevCount ?? 0)) {
         try {
           await this.reloadTodayContext(false);
         } catch {
-          /* Best-effort sync refresh */
+          // Leave the prior count intact so a transient read failure retries.
+          return;
         }
         if (this.activeTab === "settings") {
           void this.settingsPanel.refreshLanInbox();
         }
       }
+      this.lastInboxCount = lanStatus.inbox_count;
     }
   }
 
@@ -439,7 +440,6 @@ class StudyTrackerApp {
       onLoadLanSyncStatus: async () => {
         try {
           const status = await lanSyncStatus();
-          this.lastInboxCount = status.inbox_count;
           return status;
         } catch (err: unknown) {
           this.reportError(err);
@@ -449,7 +449,6 @@ class StudyTrackerApp {
       onStartLanSync: async (port) => {
         try {
           const status = await lanSyncStart(port === undefined ? undefined : { port });
-          this.lastInboxCount = status.inbox_count;
           this.clearError();
           return status;
         } catch (err: unknown) {

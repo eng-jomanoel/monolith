@@ -230,7 +230,7 @@ export function renderPairingScreen(
     try {
       const client = new MonolithLanClient(config);
       const state = await client.fetchState();
-      callbacks.onSavedAndSynced(config, state);
+      if (saveBtn.isConnected) callbacks.onSavedAndSynced(config, state);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Sync failed.";
       setFeedback(msg, "error");

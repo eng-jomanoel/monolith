@@ -589,6 +589,8 @@ pub struct LanSyncStatePayload {
     pub deadline_time: String,
     pub soft_warning_time: String,
     pub lock_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_exemption: Option<String>,
     pub allowlist: Vec<String>,
     pub device_target: String,
     pub offline_fallback_policy: String,

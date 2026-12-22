@@ -40,6 +40,7 @@ export interface LanSyncStatePayload {
   deadline_time: string;
   soft_warning_time: string;
   lock_active: boolean;
+  lock_exemption?: "OFF_DAY" | "BYPASSED" | "DISABLED";
   allowlist: string[];
   device_target: string;
   offline_fallback_policy: string;
@@ -51,6 +52,7 @@ export type MobileLockReason =
   | "OFFLINE_DEADLINE_ENFORCED"
   | "SOFT_WARNING"
   | "SESSION_DONE"
+  | "DESKTOP_EXEMPT"
   | "LOCAL_BYPASS"
   | "UNLOCKED";
 
@@ -125,6 +127,7 @@ export type HttpTransport = (
 ) => Promise<HttpResponseLike>;
 
 export interface MonolithAndroidBridge {
+  httpRequestAsync(id: string, method: string, url: string, headersJson: string, body: string): void;
   httpRequest(
     method: string,
     url: string,
@@ -142,5 +145,6 @@ export interface MonolithAndroidBridge {
 declare global {
   interface Window {
     MonolithAndroid?: MonolithAndroidBridge;
+    monolithHttpResult?: (id: string, response: string) => void;
   }
 }

@@ -19,6 +19,24 @@ function normalizeHHMM(value: string | undefined, fallback: string): string {
   return HHMM_REGEX.test(trimmed) ? trimmed : fallback;
 }
 
+// Validate both network replies and persisted snapshots before replacing
+// the last usable deadline or using an exemption.
+export function isSyncState(value: unknown): value is LanSyncStatePayload {
+  if (!value || typeof value !== "object") return false;
+  const s = value as Partial<LanSyncStatePayload>;
+  return typeof s.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.date)
+    && typeof s.course === "string"
+    && ["FULL", "FLOOR", "RE_ENTRY"].includes(s.mode ?? "")
+    && ["PENDING", "IN_PROGRESS", "DONE", "SKIPPED"].includes(s.status ?? "")
+    && typeof s.deadline_time === "string" && HHMM_REGEX.test(s.deadline_time)
+    && typeof s.soft_warning_time === "string" && HHMM_REGEX.test(s.soft_warning_time)
+    && typeof s.lock_active === "boolean"
+    && (s.lock_exemption === undefined || ["OFF_DAY", "BYPASSED", "DISABLED"].includes(s.lock_exemption))
+    && Array.isArray(s.allowlist) && s.allowlist.every(item => typeof item === "string")
+    && typeof s.device_target === "string" && typeof s.offline_fallback_policy === "string"
+    && typeof s.synced_at === "string" && Number.isFinite(Date.parse(s.synced_at));
+}
+
 export function sanitizeAllowlist(raw?: readonly string[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
@@ -111,6 +129,15 @@ export function evaluateEffectiveLockState(
       allowlist,
       is_online: isOnline,
       rollover_reset: false,
+    };
+  }
+
+  if (isSameDay && (cachedState.lock_exemption || effectiveStatus === "SKIPPED")) {
+    return {
+      locked: false, soft_warning: false, reason: "DESKTOP_EXEMPT",
+      effective_status: effectiveStatus, effective_date: nowDate,
+      deadline_time: deadlineTime, soft_warning_time: softWarningTime,
+      allowlist, is_online: isOnline, rollover_reset: false,
     };
   }
 

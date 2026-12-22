@@ -49,6 +49,10 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -56,6 +60,9 @@ public class MainActivity extends AppCompatActivity {
     private static final String APP_ENTRY_URL = "https://appassets.androidplatform.net/assets/www/index.html";
     private static final int HTTP_TIMEOUT_MS = 15000;
 
+    // A photo upload must not hold up a state poll or a launcher action.
+    private final ThreadPoolExecutor requests = new ThreadPoolExecutor(
+            2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(3));
     private WebView webView;
     @Nullable
     private ValueCallback<Uri[]> filePathCallback;
@@ -253,6 +260,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        requests.shutdownNow();
         if (webView != null) {
             webView.destroy();
             webView = null;
@@ -263,6 +271,24 @@ public class MainActivity extends AppCompatActivity {
     public final class MonolithAndroidBridge {
 
         @JavascriptInterface
+        public void httpRequestAsync(String id, String method, String urlString,
+                                     String headersJson, String body) {
+            try {
+                requests.execute(() -> deliver(id, httpRequest(method, urlString, headersJson, body)));
+            } catch (RejectedExecutionException busy) {
+                deliver(id, "{\"ok\":false,\"status\":0,\"error\":\"Network busy. Please retry.\"}");
+            }
+        }
+
+        private void deliver(String id, String response) {
+            runOnUiThread(() -> {
+                if (webView == null || isDestroyed() || isFinishing()) return;
+                webView.evaluateJavascript("window.monolithHttpResult?.("
+                        + JSONObject.quote(id) + "," + JSONObject.quote(response) + ")", null);
+            });
+        }
+
+        @JavascriptInterface
         public String httpRequest(String method, String urlString, String headersJson, String body) {
             HttpURLConnection conn = null;
             JSONObject result = new JSONObject();
@@ -271,8 +297,9 @@ public class MainActivity extends AppCompatActivity {
                 conn = (HttpURLConnection) url.openConnection();
                 String upperMethod = (method == null || method.isEmpty()) ? "GET" : method.toUpperCase(Locale.US);
                 conn.setRequestMethod(upperMethod);
-                conn.setConnectTimeout(HTTP_TIMEOUT_MS);
-                conn.setReadTimeout(HTTP_TIMEOUT_MS);
+                int timeout = url.getPath().equals("/sync/attachment") ? HTTP_TIMEOUT_MS : 4000;
+                conn.setConnectTimeout(timeout);
+                conn.setReadTimeout(timeout);
                 conn.setUseCaches(false);
 
                 if (headersJson != null && !headersJson.isEmpty()) {

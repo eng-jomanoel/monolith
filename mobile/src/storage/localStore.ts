@@ -1,3 +1,4 @@
+import { isSyncState } from "../state/lockEngine";
 import type {
   LanSyncStatePayload,
   LocalBypassAuditEntry,
@@ -62,14 +63,7 @@ export class MobileLocalStore {
 
   getCachedState(): LanSyncStatePayload | null {
     const data = this.readJson<LanSyncStatePayload>(KEY_CACHED_STATE);
-    if (
-      !data ||
-      typeof data.date !== "string" ||
-      typeof data.deadline_time !== "string"
-    ) {
-      return null;
-    }
-    return data;
+    return isSyncState(data) ? data : null;
   }
 
   saveCachedState(state: LanSyncStatePayload): void {

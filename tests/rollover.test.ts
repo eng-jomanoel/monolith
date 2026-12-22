@@ -150,3 +150,31 @@ it("wakes on the next date without firing yesterday's hard stop or sending stale
   timer.sync(tomorrow);
   expect(timer.getElapsedMinutes()).toBe(0);
 });
+
+it("refreshes a phone attachment without replacing the active desktop draft", async () => {
+  const save = vi.fn().mockResolvedValue(undefined);
+  const panel = new ReportPanelComponent({
+    getElapsedMinutes: () => 0, onSaveDraft: save, onRunFeynmanGate: vi.fn(),
+    onMarkDone: vi.fn(), onSaveImage: vi.fn(), onRemoveImage: vi.fn(),
+    onReadAttachmentDataUrl: async () => "data:image/png;base64,AA==", onError: vi.fn(),
+  });
+  document.body.append(panel.getElement());
+  panel.sync(day);
+  const editor = panel.getElement().querySelector<HTMLTextAreaElement>(".report-textarea")!;
+  editor.focus();
+  editor.value = "Sum of forces";
+  editor.dispatchEvent(new Event("input"));
+  editor.setSelectionRange(2, 5);
+  panel.sync({ ...day, attached_images: [{
+    filename: "phone.png", stored_path: "phone.png", mime_type: "image/png",
+    size_bytes: 1, created_at: "2026-12-21T12:00:00Z",
+  }] });
+  expect(document.activeElement).toBe(editor);
+  expect(editor.selectionStart).toBe(2);
+  expect(editor.selectionEnd).toBe(5);
+  expect(editor.value).toBe("Sum of forces");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(panel.getElement().querySelector(".thumb-name")?.textContent).toBe("phone.png");
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ report_text: "Sum of forces" }));
+  panel.dispose();
+});
