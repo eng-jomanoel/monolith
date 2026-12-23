@@ -70,10 +70,17 @@ function getReasonLabel(reason: MobileLockEvaluation["reason"]): {
         bannerClass: "status-banner warn",
         badgeClass: "badge badge-warn",
       };
+    case "SCHEDULED_REST":
+      return {
+        headline: "Rest day",
+        detail: "No deadline today. Study is optional.",
+        bannerClass: "status-banner done",
+        badgeClass: "badge badge-done",
+      };
     case "DESKTOP_EXEMPT":
       return {
         headline: "Desktop Lock Cleared",
-        detail: "Today's desktop exemption is active. The normal schedule resumes tomorrow.",
+        detail: "Today's desktop exemption is active.",
         bannerClass: "status-banner done",
         badgeClass: "badge badge-done",
       };

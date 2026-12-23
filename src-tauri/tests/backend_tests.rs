@@ -286,7 +286,7 @@ async fn day1_defaults_full_weekday_and_floor_saturday() {
     assert!(!ctx.re_entry_auto_selected);
     assert!(!ctx.is_buffer_off);
     assert_eq!(ctx.buffer_source_weekday, None);
-    assert_eq!(ctx.term_start, "2026-12-21");
+    assert_eq!(ctx.term_start, "2027-01-04");
     assert_eq!(ctx.term_end, "2027-03-08");
 
     // Separate fresh DB where Day 1 is Saturday 2026-12-26 -> 15 min FLOOR.
@@ -890,4 +890,50 @@ fn migration_sql_normalizes_crlf_to_lf() {
         let canonical = ufpi_study_tracker_lib::normalize_migration_sql(sql);
         assert!(!canonical.contains('\r'), "normalized SQL must not contain CR");
     }
+}
+
+#[tokio::test]
+async fn january_start_rest_and_light_review_preserve_existing_sessions() {
+    let (_tmp, pool, _) = setup_env().await;
+    for (day, exempt, mode) in [
+        ("2027-01-03", true, SessionMode::Full),
+        ("2027-01-04", false, SessionMode::Full),
+        ("2027-01-05", false, SessionMode::ReEntry),
+        ("2027-01-09", true, SessionMode::ReEntry),
+        ("2027-01-10", true, SessionMode::Floor),
+        ("2027-03-08", false, SessionMode::Floor),
+    ] {
+        let ctx = engine::get_today_context(&pool, d(day)).await.unwrap();
+        assert_eq!(ctx.deadline_exempt(), exempt, "{day}");
+        assert_eq!(ctx.session.mode, mode, "{day}");
+        if day == "2027-01-05" {
+            assert_eq!(ctx.session.course, "CEM/CT024");
+            assert!(ctx.scheduled_label.contains("reforço"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn existing_weekdays_survive_upgrade_and_explicit_schedule_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("legacy.db");
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}?mode=rwc", path.display())).await.unwrap();
+    sqlx::raw_sql(db::MIGRATION_002_SQL).execute(&pool).await.unwrap();
+    pool.close().await;
+    let pool = db::init_pool(&path).await.unwrap();
+    let mut schedule = db::get_weekly_schedule(&pool).await.unwrap();
+    assert_eq!(schedule[1].course_code, "CAD/CAREER");
+    insert_done_session(&pool, "2026-12-22", "CAD/CAREER", "Bracket").await;
+    schedule[1].course_code = "CEM/CT024".into();
+    schedule[1].course_label = "Reforço".into();
+    schedule[3].course_label = "Custom Thursday".into();
+    db::update_weekly_schedule(&pool, &schedule).await.unwrap();
+    pool.close().await;
+    let pool = db::init_pool(&path).await.unwrap();
+    let saved = db::get_weekly_schedule(&pool).await.unwrap();
+    assert_eq!(saved[1].course_label, "Reforço");
+    assert_eq!(saved[3].course_label, "Custom Thursday");
+    let old = db::get_session_by_date(&pool, "2026-12-22").await.unwrap().unwrap();
+    assert_eq!(old.course, "CAD/CAREER");
+    assert_eq!(old.next_problem_pointer, "Bracket");
 }

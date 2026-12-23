@@ -288,7 +288,7 @@ async fn emergency_bypass_validation_audit_log_and_unlock() {
 #[tokio::test]
 async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
     let (_tmp, pool, app_data_dir) = setup_env().await;
-    let today = d("2026-12-21");
+    let today = d("2027-01-04");
     let _ = engine::get_today_context(&pool, today).await.unwrap();
 
     let token = "test-pairing-token-a36-1234567890".to_string();
@@ -361,7 +361,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .await
         .expect("parse LanSyncStatePayload");
 
-    assert_eq!(state_bearer.date, "2026-12-21");
+    assert_eq!(state_bearer.date, "2027-01-04");
     assert_eq!(state_bearer.course, "CEM/CT024");
     assert_eq!(state_bearer.mode, SessionMode::Full);
     assert_eq!(state_bearer.status, SessionStatus::Pending);
@@ -428,7 +428,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .post(format!("{base_url}/sync/attachment"))
         .header("X-Pairing-Token", &token)
         .json(&json!({
-            "date": "2026-12-21",
+            "date": "2027-01-04",
             "filename": "../escape.png",
             "mime_type": "image/png",
             "data_base64": png_b64,
@@ -442,7 +442,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .post(format!("{base_url}/sync/attachment"))
         .header("X-Pairing-Token", &token)
         .json(&json!({
-            "date": "2026-12-21",
+            "date": "2027-01-04",
             "filename": "anim.gif",
             "mime_type": "image/gif",
             "data_base64": STANDARD.encode(b"GIF89a"),
@@ -457,7 +457,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .post(format!("{base_url}/sync/attachment"))
         .header("X-Pairing-Token", &token)
         .json(&json!({
-            "date": "2026-12-21",
+            "date": "2027-01-04",
             "filename": "huge.png",
             "mime_type": "image/png",
             "data_base64": STANDARD.encode(oversized),
@@ -482,7 +482,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .post(format!("{base_url}/sync/attachment"))
         .header("Authorization", format!("Bearer {token}"))
         .json(&json!({
-            "date": "2026-12-21",
+            "date": "2027-01-04",
             "filename": "fbd_photo.png",
             "mime_type": "image/png",
             "data_base64": png_b64,
@@ -494,12 +494,12 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
     assert_eq!(ok_attach.status(), StatusCode::CREATED);
     let attach_json: Value = ok_attach.json().await.unwrap();
     assert_eq!(attach_json["ok"], true);
-    assert_eq!(attach_json["session_date"], "2026-12-21");
+    assert_eq!(attach_json["session_date"], "2027-01-04");
     assert_eq!(attach_json["total_attachments"], 1);
 
     let inbox = db::get_lan_inbox_items(&pool).await.unwrap();
     assert_eq!(inbox.len(), 1);
-    assert_eq!(inbox[0].date, "2026-12-21");
+    assert_eq!(inbox[0].date, "2027-01-04");
     assert_eq!(inbox[0].filename, "fbd_photo.png");
     assert_eq!(inbox[0].mime_type, "image/png");
     assert_eq!(inbox[0].size_bytes as u64, png_bytes.len() as u64);
@@ -509,11 +509,11 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
     let canonical_stored =
         std::fs::canonicalize(stored_path).expect("canonicalize stored attachment path");
     let canonical_expected_dir =
-        std::fs::canonicalize(app_data_dir.join("attachments").join("2026-12-21"))
+        std::fs::canonicalize(app_data_dir.join("attachments").join("2027-01-04"))
             .expect("canonicalize expected attachment dir");
     assert!(canonical_stored.starts_with(&canonical_expected_dir));
 
-    let session_after_attach = db::get_session_by_date(&pool, "2026-12-21")
+    let session_after_attach = db::get_session_by_date(&pool, "2027-01-04")
         .await
         .unwrap()
         .unwrap();
@@ -576,7 +576,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         &pool,
         today,
         &MarkDonePayload {
-            date: "2026-12-21".to_string(),
+            date: "2027-01-04".to_string(),
             actual_minutes: 90,
             report_syntax: ReportSyntax::Typst,
             report_text: "Completed session for LAN sync state check.".to_string(),
@@ -637,7 +637,7 @@ async fn earned_saturday_stays_off_after_cutoff() {
 #[tokio::test]
 async fn restart_preserves_minutes_settings_and_only_todays_bypass() {
     let (tmp, pool, _) = setup_env().await;
-    let today = d("2026-12-21");
+    let today = d("2027-01-04");
     let config = blocker_config_input("17:00", "18:00", true);
     blocker::update_config(&pool, &config).await.unwrap();
     engine::get_today_context(&pool, today).await.unwrap();
@@ -666,7 +666,7 @@ async fn restart_preserves_minutes_settings_and_only_todays_bypass() {
     let unlocked = blocker::evaluate_current_day(&pool, today, t("18:05")).await.unwrap();
     assert_eq!(unlocked.phase, BlockerPhase::Bypassed);
     assert!(!unlocked.lock_active);
-    let tomorrow = d("2026-12-22");
+    let tomorrow = d("2027-01-05");
     let warning = blocker::evaluate_current_day(&pool, tomorrow, t("17:05")).await.unwrap();
     assert_eq!(warning.phase, BlockerPhase::SoftWarning);
     assert!(!warning.bypass_used);

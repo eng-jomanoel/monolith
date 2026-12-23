@@ -52,6 +52,7 @@ export type MobileLockReason =
   | "OFFLINE_DEADLINE_ENFORCED"
   | "SOFT_WARNING"
   | "SESSION_DONE"
+  | "SCHEDULED_REST"
   | "DESKTOP_EXEMPT"
   | "LOCAL_BYPASS"
   | "UNLOCKED";

@@ -160,6 +160,13 @@ async fn should_trigger_re_entry(
     Ok(true)
 }
 
+impl TodayContext {
+    pub fn deadline_exempt(&self) -> bool {
+        let date = self.session.date.as_str();
+        self.is_buffer_off || date < TERM_START || (date <= TERM_END && self.weekday >= 6)
+    }
+}
+
 pub async fn get_today_context(
     pool: &SqlitePool,
     today: NaiveDate,
@@ -192,15 +199,24 @@ pub async fn get_today_context(
             let entry = schedule_map.get(&weekday).ok_or_else(|| {
                 AppError::NotFound(format!("missing weekly_schedule entry for weekday {weekday}"))
             })?;
-            let re_entry = should_trigger_re_entry(pool, today).await?;
-            let mode = if re_entry {
+            let in_term = (TERM_START..=TERM_END).contains(&today_str.as_str());
+            let light = in_term && (weekday == 7 || today_str == TERM_END);
+            let re_entry = today_str != TERM_START && !light
+                && should_trigger_re_entry(pool, today).await?;
+            let mode = if light {
+                SessionMode::Floor
+            } else if re_entry {
                 SessionMode::ReEntry
             } else {
                 SessionMode::Full
             };
             (
                 None,
-                entry.course_label.clone(),
+                if today_str == TERM_END {
+                    format!("Revisão leve - {}", entry.course_label)
+                } else {
+                    entry.course_label.clone()
+                },
                 entry.course_code.clone(),
                 mode,
                 re_entry,

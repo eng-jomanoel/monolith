@@ -427,7 +427,7 @@ async fn handle_sync_state(pool: &SqlitePool, today: NaiveDate) -> Result<String
     let deadline_time = blocker::parse_hhmm(&blocker_cfg.deadline_time)?;
     let now_time = Local::now().time();
 
-    let lock_active = if ctx.session.status.is_terminal() || has_bypass || ctx.is_buffer_off {
+    let lock_active = if ctx.session.status.is_terminal() || has_bypass || ctx.deadline_exempt() {
         false
     } else if ctx.session.status == SessionStatus::InProgress {
         true
@@ -441,7 +441,7 @@ async fn handle_sync_state(pool: &SqlitePool, today: NaiveDate) -> Result<String
         None
     } else if has_bypass {
         Some("BYPASSED".to_owned())
-    } else if ctx.is_buffer_off || ctx.session.status == SessionStatus::Skipped {
+    } else if ctx.deadline_exempt() || ctx.session.status == SessionStatus::Skipped {
         Some("OFF_DAY".to_owned())
     } else if !blocker_cfg.enabled && !lock_active {
         Some("DISABLED".to_owned())

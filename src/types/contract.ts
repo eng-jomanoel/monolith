@@ -15,7 +15,7 @@ export type BlockerPhase =
   | "OFF_DAY";
 
 export const TERM_WINDOW = {
-  start: "2026-12-21",
+  start: "2027-01-04",
   end: "2027-03-08",
 } as const;
 
@@ -328,10 +328,10 @@ export interface LanSyncStatePayload {
 
 export const DEFAULT_WEEKLY_SCHEDULE: readonly ScheduleEntry[] = [
   { weekday: 1, course_code: "CEM/CT024", course_label: "Resistência dos Materiais I" },
-  { weekday: 2, course_code: "CAD/CAREER", course_label: "SOLIDWORKS / Job Applications" },
+  { weekday: 2, course_code: "CEM/CT024", course_label: "Resistência dos Materiais I - reforço e exercícios" },
   { weekday: 3, course_code: "CEM/CT031", course_label: "Mecânica dos Fluidos I" },
-  { weekday: 4, course_code: "CEM/CT032", course_label: "Processos de Conformação Mecânica" },
-  { weekday: 5, course_code: "MOCK", course_label: "Rotating Timed Mock Exam" },
-  { weekday: 6, course_code: "BUFFER", course_label: "Buffer Day" },
-  { weekday: 7, course_code: "RESET", course_label: "Confirm next week's 3 problem pointers" },
+  { weekday: 4, course_code: "CEM/CT032", course_label: "Conformação Mecânica" },
+  { weekday: 5, course_code: "MOCK", course_label: "Simulados rotativos e análise de erros" },
+  { weekday: 6, course_code: "BUFFER", course_label: "Recuperação opcional" },
+  { weekday: 7, course_code: "RESET", course_label: "Planejamento breve e descanso" },
 ] as const;

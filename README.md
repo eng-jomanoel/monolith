@@ -1,6 +1,6 @@
 # Monolith
 
-Local-first study tracker for UFPI Mechanical Engineering **2027.1** break recovery (**2026-12-21 – 2027-03-08**).
+Local-first study tracker for UFPI Mechanical Engineering **2027.1** break recovery (**2027-01-04 – 2027-03-08**).
 
 Built as a stark monochrome dark-mode **Windows 10 Pro** desktop app (**Tauri v2**, Rust, SQLite, vanilla HTML/CSS/TypeScript) paired over local Wi-Fi with a **Samsung Galaxy A36** Android companion app. Every calendar day is independent with zero rollover debt and zero backlog queue.
 
@@ -18,18 +18,26 @@ Built as a stark monochrome dark-mode **Windows 10 Pro** desktop app (**Tauri v2
 - **Modes:**
   - `FULL` (90 min) — closed-book problem set, error log, and report.
   - `FLOOR` (15 min) — low-energy minimum (1 worked example or formula sheet).
-  - `RE_ENTRY` (15 min) — auto-selected when the prior calendar day was not `DONE` (except after an earned-off Saturday); manual upgrade to `FULL` allowed.
+  - `RE_ENTRY` (15 min) — a short return after a missed day. The first study day starts fresh. You can switch to `FULL`.
 
 ### Default Weekly Schedule (Editable in Settings)
 | Day | Code | Focus |
 | --- | --- | --- |
 | Mon | `CEM/CT024` | Resistência dos Materiais I |
-| Tue | `CAD/CAREER` | SOLIDWORKS / Job Applications |
+| Tue | `CEM/CT024` | Resistência dos Materiais I - reforço e exercícios |
 | Wed | `CEM/CT031` | Mecânica dos Fluidos I |
-| Thu | `CEM/CT032` | Processos de Conformação Mecânica |
-| Fri | `MOCK` | Rotating Timed Mock Exam |
-| Sat | `BUFFER` | Off if Mon–Fri are all `DONE`; otherwise 15-min `FLOOR` on first missed weekday |
-| Sun | `RESET` | Confirm next week's 3 problem pointers |
+| Thu | `CEM/CT032` | Conformação Mecânica |
+| Fri | `MOCK` | Simulados rotativos e análise de erros |
+| Sat | `BUFFER` | Recuperação opcional |
+| Sun | `RESET` | Planejamento breve e descanso |
+
+### Preparação para 04/01/2027
+
+Descanse até **03/01 inclusive**. Em 04/01, abra **Today** e confira Resistência dos Materiais I. A terça usa o mesmo código para recuperar o último exercício da segunda. Comece com uma questão e anote o próximo passo. Mantenha os tempos configurados e use `FLOOR` ou `RE_ENTRY` quando precisar. Aumente a carga apenas se o ritmo for sustentável. CAD, SolidWorks, CNC e carreira são opcionais.
+
+**Instalações existentes** preservam a agenda salva. Antes da primeira terça, com o aplicativo fechado, faça uma cópia da pasta `%APPDATA%\br.ufpi.study-tracker`. Abra **Settings → Weekly Schedule**, compare os sete dias com a tabela e ajuste só os campos desejados. Na terça, substitua `CAD/CAREER` por `CEM/CT024` e atualize o nome. Clique em **Save Schedule**, aguarde a confirmação e reabra Settings para conferir. Uma sessão já criada mantém o código original. Não apague a base nem reinstale para mudar a agenda.
+
+Durante o plano, sábado e domingo ficam sem prazo obrigatório. O sábado pode sugerir uma matéria perdida, sem criar dívida. Domingo e **08/03** começam em `FLOOR` para planejamento e revisão leve, respectivamente. As aulas começam em **09/03**.
 
 ---
 
@@ -101,8 +109,8 @@ This runs:
 
 ## Acceptance status
 
-At the Stage 5 checkpoint (`54eeb6d`), all 100 automated tests passed across Rust (32), desktop (42), and mobile (26). The offline study test covers restart, manual completion, archive exports, a short session, and next-week re-entry.
+The January schedule regression gate passed all 103 tests across Rust (34), desktop (42), and mobile (27). In an isolated Windows profile seeded with the old schedule, all seven rows matched the January defaults after Save Schedule and a restart. The offline study test covers restart, manual completion, archive exports, a short session, and next-week re-entry.
 
 Isolated Windows installation and upgrade checks passed. On an Android 9 emulator, a same-signer update from version code 4 to 5 retained test data. Preview also launched alongside the historical APK.
 
-**Next check** — Pair the installed companion with the desktop, confirm the heartbeat, disconnect and reconnect, and verify the cached deadline and photo upload on the Galaxy A36. Physical-device acceptance is still pending.
+**Galaxy A36 — validação física pendente.** Use uma versão compatível com a assinatura instalada ou a [Preview separada](BUILD.md#keeping-an-older-a36-installation). Não desinstale a versão que contém dados. Na mesma rede Wi-Fi, inicie a sincronização LAN no desktop, pareie pelo endereço e token e confira o heartbeat. Desligue o Wi-Fi do telefone, reabra o companion e confira o prazo em cache ou o descanso do dia. Reconecte, confirme o novo heartbeat e envie uma foto de teste. Confira uma única cópia na caixa de entrada do desktop. Versões antigas precisam sincronizar novamente após a meia-noite para receber a dispensa do dia.

@@ -3,6 +3,10 @@
 > **Status:** LOCKED before parallel swarm edits (`r1`, `u1`, `q1`).
 > Changes require coordinator approval across all lanes.
 
+## January 2027 revision
+
+Use the [current schedule and upgrade instructions](../README.md#default-weekly-schedule-editable-in-settings) for `2027-01-04` through `2027-03-08`. The original schedule and SQL below document migration 002 for compatibility.
+
 ## 1. Scope & Hard Negatives
 - **Phase 1 ONLY:** Desktop Core State Engine + Journal (Tauri v2, Rust backend, minimal vanilla HTML/CSS/TypeScript frontend, SQLite via `tauri-plugin-sql` with Rust migrations).
 - **Term window:** `2026-12-21` to `2027-03-08` (UFPI Mechanical Engineering 2027.1 break recovery).

@@ -10,7 +10,7 @@ async fn full_study_day_survives_restart_and_offline_completion_then_floor_day()
     let db_path = tmp.path().join("config").join("study_tracker.db");
     let data = tmp.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let day = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    let day = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
     let pool = db::init_pool(&db_path).await.unwrap();
     let first = engine::get_today_context(&pool, day).await.unwrap();
     assert_eq!(first.session.mode, SessionMode::Full);
@@ -145,8 +145,8 @@ async fn full_study_day_survives_restart_and_offline_completion_then_floor_day()
         .unwrap();
     engine::start_session(&pool, next).await.unwrap();
     done.date = next.to_string();
-    done.report_text = "Worked one assembly mate example.".into();
-    done.next_problem_pointer = "Assembly drawing".into();
+    done.report_text = "Worked one beam example.".into();
+    done.next_problem_pointer = "Beer 7.13".into();
     done.actual_minutes = 15;
     let short = engine::mark_session_done(&pool, next, &done).await.unwrap();
     assert_eq!(short.target_minutes, 15);
@@ -170,7 +170,7 @@ async fn full_study_day_survives_restart_and_offline_completion_then_floor_day()
     assert_eq!(next_week.session.mode, SessionMode::ReEntry);
     assert_eq!(
         next_week.last_bookmark.unwrap().next_problem_pointer,
-        pointer
+        "Beer 7.13"
     );
     assert!(next_week.session.report_text.is_empty());
 }

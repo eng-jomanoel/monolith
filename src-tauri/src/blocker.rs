@@ -313,7 +313,7 @@ pub async fn evaluate_current_day(
     now: NaiveTime,
 ) -> Result<BlockerStatus, AppError> {
     let ctx = engine::get_today_context(pool, today).await?;
-    evaluate_blocker_tick(pool, today, now, ctx.is_buffer_off, None).await
+    evaluate_blocker_tick(pool, today, now, ctx.deadline_exempt(), None).await
 }
 
 pub async fn evaluate_blocker_tick(
