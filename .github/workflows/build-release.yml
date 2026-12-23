@@ -56,7 +56,8 @@ jobs:
           if ($env:REF_TYPE -eq 'tag' -and $env:REF_NAME -like 'v*') {
             $version = $env:REF_NAME
           } else {
-            $version = "v0.4.0-dispatch-$($env:RUN_NUMBER)"
+            $release = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            $version = "v$release-dispatch-$($env:RUN_NUMBER)"
           }
           $nsisDir = 'src-tauri/target/release/bundle/nsis'
           if (-not (Test-Path $nsisDir)) {
@@ -141,7 +142,8 @@ jobs:
           if [[ "$REF_TYPE" == "tag" && "$REF_NAME" == v* ]]; then
             VERSION="$REF_NAME"
           else
-            VERSION="v0.4.0-dispatch-${RUN_NUMBER}"
+            RELEASE=$(node -p "require('./mobile/package.json').version")
+            VERSION="v${RELEASE}-dispatch-${RUN_NUMBER}"
           fi
           APK_SRC="mobile/android/app/build/outputs/apk/debug/app-debug.apk"
           if [[ ! -f "$APK_SRC" ]]; then

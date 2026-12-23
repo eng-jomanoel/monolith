@@ -283,7 +283,7 @@ public class MainActivity extends AppCompatActivity {
         private void deliver(String id, String response) {
             runOnUiThread(() -> {
                 if (webView == null || isDestroyed() || isFinishing()) return;
-                webView.evaluateJavascript("window.monolithHttpResult?.("
+                webView.evaluateJavascript("window.monolithHttpResult && window.monolithHttpResult("
                         + JSONObject.quote(id) + "," + JSONObject.quote(response) + ")", null);
             });
         }
