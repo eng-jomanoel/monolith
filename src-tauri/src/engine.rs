@@ -229,8 +229,15 @@ pub async fn get_today_context(
                 deadline_triggered: 0,
                 bypass_used: 0,
             };
-            db::insert_session(pool, &new_session).await?;
-            (new_session, default_re_entry)
+            // A resume poll and a background tick may open the same day.
+            match db::insert_session(pool, &new_session).await {
+                Ok(()) => (new_session, default_re_entry),
+                Err(err) => {
+                    let existing = db::get_session_by_date(pool, &today_str).await?.ok_or(err)?;
+                    let auto = existing.mode == SessionMode::ReEntry && default_re_entry;
+                    (existing, auto)
+                }
+            }
         }
     };
 
@@ -279,7 +286,10 @@ pub async fn set_session_mode(
     let today_str = format_date(today);
     let _ = require_mutable_session(pool, &today_str).await?;
 
-    sqlx::query("UPDATE sessions SET mode = ?1, target_minutes = ?2 WHERE date = ?3")
+    sqlx::query("UPDATE sessions SET mode = ?1, target_minutes = ?2,
+        ai_verdict = CASE WHEN mode = ?1 THEN ai_verdict ELSE 'NOT_RUN' END,
+        ai_feedback = CASE WHEN mode = ?1 THEN ai_feedback ELSE '' END
+        WHERE date = ?3 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(mode.as_str())
         .bind(mode.target_minutes())
         .bind(&today_str)
@@ -299,7 +309,7 @@ pub async fn start_session(pool: &SqlitePool, today: NaiveDate) -> Result<Sessio
         return Ok(session);
     }
 
-    sqlx::query("UPDATE sessions SET status = 'IN_PROGRESS' WHERE date = ?1")
+    sqlx::query("UPDATE sessions SET status = 'IN_PROGRESS' WHERE date = ?1 AND status = 'PENDING'")
         .bind(&today_str)
         .execute(pool)
         .await?;
@@ -318,7 +328,7 @@ pub async fn update_session_timer(
     let _ = require_mutable_session(pool, &today_str).await?;
 
     let clamped = actual_minutes.max(0);
-    sqlx::query("UPDATE sessions SET actual_minutes = ?1 WHERE date = ?2")
+    sqlx::query("UPDATE sessions SET actual_minutes = MAX(COALESCE(actual_minutes, 0), ?1) WHERE date = ?2 AND status IN ('PENDING','IN_PROGRESS')")
         .bind(clamped)
         .bind(&today_str)
         .execute(pool)
@@ -345,8 +355,10 @@ pub async fn save_session_draft(
 
     sqlx::query(
         "UPDATE sessions
-         SET report_syntax = ?1, report_text = ?2, next_problem_pointer = ?3
-         WHERE date = ?4",
+         SET report_syntax = ?1, report_text = ?2, next_problem_pointer = ?3,
+             ai_verdict = CASE WHEN report_syntax = ?1 AND report_text = ?2 THEN ai_verdict ELSE 'NOT_RUN' END,
+             ai_feedback = CASE WHEN report_syntax = ?1 AND report_text = ?2 THEN ai_feedback ELSE '' END
+         WHERE date = ?4 AND status IN ('PENDING','IN_PROGRESS')",
     )
     .bind(payload.report_syntax.as_str())
     .bind(&payload.report_text)
@@ -379,15 +391,18 @@ pub async fn mark_session_done(
     }
     let session = require_mutable_session(pool, &today_str).await?;
 
-    if session.ai_verdict != AiVerdict::Pass && !payload.manual_gate_override {
+    let same_report = session.report_text == payload.report_text
+        && session.report_syntax == payload.report_syntax;
+    let passed = same_report && session.ai_verdict == AiVerdict::Pass;
+    if !passed && !payload.manual_gate_override {
         return Err(AppError::Validation(
             "Feynman Gate must return PASS before marking DONE, or enable explicit manual override."
                 .to_string(),
         ));
     }
 
-    let (bypass_used, ai_feedback_to_save) = if session.ai_verdict == AiVerdict::Pass {
-        (0_i64, session.ai_feedback.clone())
+    let (bypass_used, ai_feedback_to_save) = if passed {
+        (session.bypass_used, session.ai_feedback.clone())
     } else {
         let trimmed_reason = payload.override_reason.trim();
         let reason_opt = if trimmed_reason.is_empty() {
@@ -396,14 +411,14 @@ pub async fn mark_session_done(
             Some(trimmed_reason.to_string())
         };
 
-        let updated_feedback = match serde_json::from_str::<FeynmanGateFeedback>(&session.ai_feedback) {
+        let updated_feedback = match serde_json::from_str::<FeynmanGateFeedback>(if same_report { &session.ai_feedback } else { "" }) {
             Ok(mut existing) => {
                 existing.override_reason = reason_opt;
                 serde_json::to_string(&existing)?
             }
             Err(_) => {
                 let minimal = FeynmanGateFeedback {
-                    verdict: session.ai_verdict,
+                    verdict: if same_report { session.ai_verdict } else { AiVerdict::NotRun },
                     summary: "Session completed via explicit manual gate override.".to_string(),
                     missing_points: Vec::new(),
                     follow_up_questions: Vec::new(),
@@ -425,16 +440,19 @@ pub async fn mark_session_done(
     };
 
     let clamped_minutes = payload.actual_minutes.max(0);
-    sqlx::query(
+    let changed = sqlx::query(
         "UPDATE sessions
          SET status = 'DONE',
-             actual_minutes = ?1,
+             actual_minutes = MAX(COALESCE(actual_minutes, 0), ?1),
              report_syntax = ?2,
              report_text = ?3,
              next_problem_pointer = ?4,
              bypass_used = ?5,
-             ai_feedback = ?6
-         WHERE date = ?7",
+             ai_feedback = ?6,
+             ai_verdict = CASE WHEN report_syntax = ?2 AND report_text = ?3 THEN ai_verdict ELSE 'NOT_RUN' END
+         WHERE date = ?7 AND status IN ('PENDING','IN_PROGRESS')
+           AND ai_verdict = ?8 AND ai_feedback = ?9 AND report_syntax = ?10
+           AND report_text = ?11 AND mode = ?12 AND attached_images = ?13 AND bypass_used = ?14",
     )
     .bind(clamped_minutes)
     .bind(payload.report_syntax.as_str())
@@ -443,8 +461,18 @@ pub async fn mark_session_done(
     .bind(bypass_used)
     .bind(&ai_feedback_to_save)
     .bind(&today_str)
+    .bind(session.ai_verdict.as_str())
+    .bind(&session.ai_feedback)
+    .bind(session.report_syntax.as_str())
+    .bind(&session.report_text)
+    .bind(session.mode.as_str())
+    .bind(serde_json::to_string(&session.attached_images)?)
+    .bind(session.bypass_used)
     .execute(pool)
     .await?;
+    if changed.rows_affected() != 1 {
+        return Err(AppError::Validation("Session changed. Review before completing.".into()));
+    }
 
     db::get_session_by_date(pool, &today_str)
         .await?

@@ -27,6 +27,8 @@ function mirrorDistToAndroidAssets(): Plugin {
 export default defineConfig({
   base: "./",
   build: {
+    // The API 28 offline system image ships WebView 66.
+    target: "chrome66",
     outDir: "dist",
     emptyOutDir: true,
   },

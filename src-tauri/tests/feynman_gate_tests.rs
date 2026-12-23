@@ -686,3 +686,67 @@ async fn offline_closed_port_and_timeout_fallback_never_deadlock() {
     );
     assert_eq!(timeout_res.feedback.ig_draft_line, None);
 }
+
+#[tokio::test]
+async fn approval_tracks_report_mode_and_attachments() {
+    use ufpi_study_tracker_lib::models::SaveDraftPayload;
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-21");
+    let date = day.to_string();
+    engine::get_today_context(&pool, day).await.unwrap();
+    let session = engine::start_session(&pool, day).await.unwrap();
+    let mut draft = SaveDraftPayload {
+        date: date.clone(), report_syntax: session.report_syntax,
+        report_text: "First report".into(), next_problem_pointer: "Section 3".into(),
+    };
+    let first = engine::save_session_draft(&pool, day, &draft).await.unwrap();
+    db::update_session_ai_result(&pool, &first, AiVerdict::Pass, "{}").await.unwrap();
+    draft.next_problem_pointer = "Section 4".into();
+    let saved = engine::save_session_draft(&pool, day, &draft).await.unwrap();
+    assert_eq!(saved.ai_verdict, AiVerdict::Pass);
+    let mut done = MarkDonePayload {
+        date: date.clone(), report_syntax: session.report_syntax, actual_minutes: 15,
+        report_text: "Second report".into(), next_problem_pointer: "Section 4".into(),
+        manual_gate_override: false, override_reason: String::new(),
+    };
+    assert!(engine::mark_session_done(&pool, day, &done).await.is_err());
+    draft.report_text = done.report_text.clone();
+    let edited = engine::save_session_draft(&pool, day, &draft).await.unwrap();
+    assert_eq!(edited.ai_verdict, AiVerdict::NotRun);
+    assert!(db::update_session_ai_result(&pool, &first, AiVerdict::Pass, "{}").await.is_err());
+    db::update_session_ai_result(&pool, &edited, AiVerdict::Pass, "{}").await.unwrap();
+    let floor = engine::set_session_mode(&pool, day, SessionMode::Floor).await.unwrap();
+    assert_eq!(floor.ai_verdict, AiVerdict::NotRun);
+    db::update_session_ai_result(&pool, &floor, AiVerdict::Pass, "{}").await.unwrap();
+    let image = AttachedImage {
+        filename: "test.png".into(), stored_path: "test.png".into(),
+        mime_type: "image/png".into(), size_bytes: 1, created_at: date.clone(),
+    };
+    let attached = db::update_attached_images(&pool, &date, &[image]).await.unwrap();
+    assert_eq!(attached.ai_verdict, AiVerdict::NotRun);
+    assert!(db::update_session_ai_result(&pool, &floor, AiVerdict::Pass, "{}").await.is_err());
+    done.manual_gate_override = true;
+    let completed = engine::mark_session_done(&pool, day, &done).await.unwrap();
+    assert_eq!(completed.bypass_used, 1);
+    assert!(db::update_session_ai_result(&pool, &attached, AiVerdict::Pass, "{}").await.is_err());
+    let persisted = db::get_session_by_date(&pool, &date).await.unwrap().unwrap();
+    assert_eq!(persisted.ai_feedback, completed.ai_feedback);
+    assert_eq!(persisted.ai_verdict, AiVerdict::NotRun);
+}
+
+#[tokio::test]
+async fn archival_rejects_both_gate_start_and_late_response() {
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-21");
+    engine::get_today_context(&pool, day).await.unwrap();
+    let prior = engine::start_session(&pool, day).await.unwrap();
+    engine::get_today_context(&pool, d("2026-12-22")).await.unwrap();
+    assert!(db::update_session_ai_result(&pool, &prior, AiVerdict::Pass, "{}").await.is_err());
+    assert!(db::save_feynman_input_state(
+        &pool, &prior.date, prior.report_syntax, "late", SessionStatus::InProgress,
+    ).await.is_err());
+    let archived = db::get_session_by_date(&pool, &prior.date).await.unwrap().unwrap();
+    assert_eq!(archived.status, SessionStatus::Skipped);
+    assert_eq!(archived.report_text, prior.report_text);
+    assert_eq!(archived.ai_feedback, prior.ai_feedback);
+}

@@ -97,6 +97,16 @@ class StudyTrackerApp {
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer);
     }
+    const resume = () => {
+      if (!document.hidden) {
+        this.timerPanel.reconcile();
+        void this.pollPhase3Status();
+      }
+    };
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    window.addEventListener("pagehide", () => this.timerPanel.dispose());
+    document.addEventListener("visibilitychange", resume);
     this.pollTimer = window.setInterval(() => {
       void this.pollPhase3Status();
     }, PHASE3_POLL_INTERVAL_MS);
@@ -109,6 +119,14 @@ class StudyTrackerApp {
     ]);
 
     if (blockerResult.status === "fulfilled") {
+      if (this.context && blockerResult.value.date !== this.context.session.date) {
+        try {
+          await this.reloadTodayContext(false);
+        } catch (err) {
+          this.reportError(err);
+          return;
+        }
+      }
       this.blockerBanner.sync(blockerResult.value);
       this.settingsPanel.syncBlockerStatus(blockerResult.value);
     }
@@ -116,19 +134,20 @@ class StudyTrackerApp {
     if (lanResult.status === "fulfilled") {
       const lanStatus = lanResult.value;
       const prevCount = this.lastInboxCount;
-      this.lastInboxCount = lanStatus.inbox_count;
       this.settingsPanel.syncLanSyncStatus(lanStatus);
 
-      if (prevCount !== null && lanStatus.inbox_count > prevCount) {
+      if (lanStatus.inbox_count > (prevCount ?? 0)) {
         try {
           await this.reloadTodayContext(false);
         } catch {
-          /* Best-effort sync refresh */
+          // Leave the prior count intact so a transient read failure retries.
+          return;
         }
         if (this.activeTab === "settings") {
           void this.settingsPanel.refreshLanInbox();
         }
       }
+      this.lastInboxCount = lanStatus.inbox_count;
     }
   }
 
@@ -198,9 +217,10 @@ class StudyTrackerApp {
 
     this.bookmarkCard = new BookmarkCardComponent();
     this.timerPanel = new TimerPanelComponent({
+      onDayChanged: () => { void this.pollPhase3Status(); },
       onStartSession: async () => {
         try {
-          const updated = await startSession();
+          const updated = await startSession(this.context?.session.date);
           this.applySessionUpdate(updated);
           this.clearError();
           void this.refreshBlockerStatusNow();
@@ -211,8 +231,12 @@ class StudyTrackerApp {
       },
       onUpdateTimer: async (actualMinutes) => {
         try {
-          const updated = await updateSessionTimer(actualMinutes);
-          this.applySessionUpdate(updated);
+          const updated = await updateSessionTimer(actualMinutes, this.context?.session.date);
+          const current = this.context?.session;
+          // A late timer reply must not replace newer feedback or reopen a completed session.
+          if (current && current.date === updated.date && current.status === "IN_PROGRESS") {
+            current.actual_minutes = Math.max(current.actual_minutes, updated.actual_minutes);
+          }
         } catch (err: unknown) {
           this.reportError(err);
         }
@@ -416,7 +440,6 @@ class StudyTrackerApp {
       onLoadLanSyncStatus: async () => {
         try {
           const status = await lanSyncStatus();
-          this.lastInboxCount = status.inbox_count;
           return status;
         } catch (err: unknown) {
           this.reportError(err);
@@ -426,7 +449,6 @@ class StudyTrackerApp {
       onStartLanSync: async (port) => {
         try {
           const status = await lanSyncStart(port === undefined ? undefined : { port });
-          this.lastInboxCount = status.inbox_count;
           this.clearError();
           return status;
         } catch (err: unknown) {
@@ -500,7 +522,7 @@ class StudyTrackerApp {
   }
 
   private applySessionUpdate(updated: SessionRecord, forceReplaceFields = false): void {
-    if (!this.context) return;
+    if (!this.context || this.context.session.date !== updated.date) return;
     this.context = {
       ...this.context,
       session: updated,
@@ -511,7 +533,9 @@ class StudyTrackerApp {
   }
 
   private async reloadTodayContext(forceReplaceFields: boolean): Promise<void> {
+    const previous = this.context?.session.date;
     const refreshed = await getTodayContext();
+    if (previous !== this.context?.session.date) return;
     this.context = refreshed;
     this.renderContext(forceReplaceFields);
   }
@@ -529,7 +553,8 @@ class StudyTrackerApp {
   private async handleModeChange(mode: SessionMode): Promise<void> {
     if (!this.context) return;
     try {
-      const updated = await setSessionMode(mode);
+      const updated = await setSessionMode(mode, this.context.session.date);
+      if (updated.date !== this.context.session.date) return;
       this.context = {
         ...this.context,
         session: updated,

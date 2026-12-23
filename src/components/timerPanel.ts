@@ -4,10 +4,12 @@ import { escapeHtml } from "../utils/html";
 
 export interface TimerCallbacks {
   onStartSession: () => Promise<void>;
+  onDayChanged?: () => void;
   onUpdateTimer: (actualMinutes: number) => Promise<void>;
 }
 
 const SYNC_INTERVAL_SECONDS = 30;
+const CHECKPOINT = "monolith.timer.v1";
 
 function playHardStopBeep(): void {
   try {
@@ -45,12 +47,18 @@ export class TimerPanelComponent {
   private sessionDate = "";
   private sessionMode = "";
   private targetMinutes = 90;
-  private elapsedSeconds = 0;
+  private elapsedMs = 0;
+  private lastSample = 0;
+  private lastSavedSecond = -1;
+
+  private get elapsedSeconds(): number {
+    return Math.floor(this.elapsedMs / 1000);
+  }
   private status: SessionRecord["status"] = "PENDING";
   private isRunning = false;
   private isBusy = false;
   private hasAlerted = false;
-  private secondsSinceSync = 0;
+  private syncedThrough = 0;
   private intervalId: number | null = null;
 
   constructor(callbacks: TimerCallbacks) {
@@ -68,43 +76,86 @@ export class TimerPanelComponent {
   }
 
   getElapsedMinutes(): number {
-    return Math.max(0, Math.floor(this.elapsedSeconds / 60));
+    this.sample();
+    return Math.floor(this.elapsedSeconds / 60);
+  }
+
+  // The interval only repaints. Account for sleep and delayed callbacks from
+  // the clock, and never subtract study time on a backwards clock adjustment.
+  private sample(): void {
+    if (!this.isRunning) return;
+    const now = Date.now();
+    if (new Date(now).toDateString() !== new Date(this.lastSample).toDateString()) {
+      // Rust resolves the new session. Never charge overnight sleep to either day.
+      this.isRunning = false;
+      this.clearTicker();
+      this.callbacks.onDayChanged?.();
+      return;
+    }
+    const delta = Math.max(0, now - this.lastSample);
+    this.lastSample = now;
+    const remaining = Math.max(0, this.targetMinutes * 60_000 - this.elapsedMs);
+    this.elapsedMs += Math.min(delta, remaining);
+  }
+
+  private restore(date: string): number {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CHECKPOINT) ?? "null");
+      if (saved?.date === date && Number.isSafeInteger(saved.ms) &&
+          saved.ms >= 0 && saved.ms <= 90 * 60_000) return saved.ms;
+    } catch {
+      // SQLite remains authoritative when WebView storage is unavailable.
+    }
+    return 0;
+  }
+
+  private checkpoint(force = false): void {
+    if (this.status !== "IN_PROGRESS" || (!force && this.lastSavedSecond === this.elapsedSeconds)) return;
+    try {
+      localStorage.setItem(CHECKPOINT, JSON.stringify({ date: this.sessionDate, ms: this.elapsedMs }));
+      this.lastSavedSecond = this.elapsedSeconds;
+    } catch {
+      // The regular Rust persistence path is independent of this cache.
+    }
+  }
+
+  reconcile(): void {
+    if (this.isRunning) this.tick();
   }
 
   sync(session: SessionRecord): void {
-    const contextChanged =
-      this.sessionDate !== session.date ||
-      this.sessionMode !== session.mode ||
-      this.targetMinutes !== session.target_minutes;
-
+    const newDay = this.sessionDate !== session.date;
+    if (newDay) {
+      this.clearTicker();
+      this.isRunning = false;
+      this.lastSavedSecond = -1;
+      this.elapsedMs = session.status === "IN_PROGRESS" ? this.restore(session.date) : 0;
+      this.syncedThrough = session.actual_minutes * 60;
+    } else {
+      this.sample();
+    }
     this.sessionDate = session.date;
     this.sessionMode = session.mode;
     this.targetMinutes = session.target_minutes;
     this.status = session.status;
-
-    if (contextChanged) {
-      this.elapsedSeconds = Math.max(0, session.actual_minutes * 60);
-      this.secondsSinceSync = 0;
-      this.hasAlerted = this.elapsedSeconds >= this.targetMinutes * 60 && this.targetMinutes > 0;
-    } else if (!this.isRunning) {
-      const serverSeconds = Math.max(0, session.actual_minutes * 60);
-      if (Math.abs(serverSeconds - this.elapsedSeconds) >= 60) {
-        this.elapsedSeconds = serverSeconds;
-      }
-      if (this.elapsedSeconds < this.targetMinutes * 60) {
-        this.hasAlerted = false;
-      }
-    }
-
-    if (this.isTerminal()) {
+    const persisted = Math.max(0, session.actual_minutes * 60_000);
+    if (this.isTerminal() || this.status === "PENDING") {
       this.clearTicker();
       this.isRunning = false;
+      this.elapsedMs = persisted;
+      try { localStorage.removeItem(CHECKPOINT); } catch { /* Optional cache */ }
+    } else {
+      this.elapsedMs = Math.max(this.elapsedMs, persisted);
     }
-
-    this.render();
+    if (this.elapsedSeconds < this.targetMinutes * 60) this.hasAlerted = false;
+    if (this.isRunning && this.getRemainingSeconds() === 0) this.tick();
+    else this.render();
   }
 
   dispose(): void {
+    this.sample();
+    this.checkpoint(true);
+    this.isRunning = false;
     this.clearTicker();
   }
 
@@ -131,7 +182,7 @@ export class TimerPanelComponent {
     if (expired) readoutClasses.push("timer-expired");
 
     const pct = this.getProgressPercent();
-    const elapsedMin = this.getElapsedMinutes();
+    const elapsedMin = Math.floor(this.elapsedSeconds / 60);
 
     const alertHtml = expired
       ? `<div class="timer-alert" role="alert">HARD STOP — 00:00 reached (${escapeHtml(String(this.targetMinutes))} min target complete). Write your next problem pointer and mark DONE.</div>`
@@ -186,7 +237,7 @@ export class TimerPanelComponent {
     if (action === "start") {
       await this.start();
     } else if (action === "pause") {
-      await this.pause();
+      await this.stop();
     } else if (action === "stop") {
       await this.stop();
     }
@@ -197,10 +248,14 @@ export class TimerPanelComponent {
     this.isBusy = true;
     this.render();
     try {
+      const day = this.sessionDate;
       await this.callbacks.onStartSession();
-      if (this.isTerminal()) return;
+      if (this.isTerminal() || day !== this.sessionDate) return;
+      if (this.getRemainingSeconds() === 0) return;
+      this.lastSample = Date.now();
       this.isRunning = true;
-      this.secondsSinceSync = 0;
+      this.syncedThrough = this.elapsedSeconds;
+      this.checkpoint(true);
       this.clearTicker();
       this.intervalId = window.setInterval(() => this.tick(), 1000);
     } catch {
@@ -211,26 +266,14 @@ export class TimerPanelComponent {
     }
   }
 
-  private async pause(): Promise<void> {
-    if (!this.isRunning || this.isBusy) return;
-    this.clearTicker();
-    this.isRunning = false;
-    this.secondsSinceSync = 0;
-    this.isBusy = true;
-    this.render();
-    try {
-      await this.callbacks.onUpdateTimer(this.getElapsedMinutes());
-    } finally {
-      this.isBusy = false;
-      this.render();
-    }
-  }
-
   private async stop(): Promise<void> {
     if (this.isTerminal() || this.isBusy) return;
+    const wasRunning = this.isRunning;
+    this.sample();
+    if (wasRunning && !this.isRunning) return;
+    this.checkpoint(true);
     this.clearTicker();
     this.isRunning = false;
-    this.secondsSinceSync = 0;
     this.isBusy = true;
     this.render();
     try {
@@ -249,17 +292,15 @@ export class TimerPanelComponent {
       return;
     }
 
-    const totalTarget = this.targetMinutes * 60;
-    if (this.elapsedSeconds < totalTarget) {
-      this.elapsedSeconds += 1;
-      this.secondsSinceSync += 1;
+    this.sample();
+    if (!this.isRunning) {
+      this.render();
+      return;
     }
-
-    if (this.elapsedSeconds >= totalTarget) {
-      this.elapsedSeconds = totalTarget;
+    this.checkpoint();
+    if (this.getRemainingSeconds() === 0) {
       this.clearTicker();
       this.isRunning = false;
-      this.secondsSinceSync = 0;
       if (!this.hasAlerted) {
         this.hasAlerted = true;
         playHardStopBeep();
@@ -269,8 +310,8 @@ export class TimerPanelComponent {
       return;
     }
 
-    if (this.secondsSinceSync >= SYNC_INTERVAL_SECONDS) {
-      this.secondsSinceSync = 0;
+    if (this.elapsedSeconds - this.syncedThrough >= SYNC_INTERVAL_SECONDS) {
+      this.syncedThrough = this.elapsedSeconds;
       void this.callbacks.onUpdateTimer(this.getElapsedMinutes());
     }
 

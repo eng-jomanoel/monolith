@@ -1,4 +1,4 @@
-import { sanitizeAllowlist, validateAttachmentCandidate } from "../state/lockEngine";
+import { isSyncState, sanitizeAllowlist, validateAttachmentCandidate } from "../state/lockEngine";
 import {
   DEFAULT_DEVICE_NAME,
   type HeartbeatResult,
@@ -33,6 +33,35 @@ export interface UploadAttachmentInput {
   source_device?: string;
 }
 
+const pending = new Map<string, (raw: string) => void>();
+let sequence = 0;
+
+function nativeRequest(
+  bridge: NonNullable<Window["MonolithAndroid"]>,
+  method: string, url: string, headers: Record<string, string>, body: string, timeout: number
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const id = Date.now() + "-" + ++sequence;
+    window.monolithHttpResult = (key, raw) => pending.get(key)?.(raw);
+    const timer = window.setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("Desktop request timed out."));
+    }, timeout);
+    pending.set(id, (raw) => {
+      window.clearTimeout(timer);
+      pending.delete(id);
+      resolve(raw);
+    });
+    try {
+      bridge.httpRequestAsync(id, method, url, JSON.stringify(headers), body);
+    } catch (error) {
+      window.clearTimeout(timer);
+      pending.delete(id);
+      reject(error);
+    }
+  });
+}
+
 function createDefaultTransport(): HttpTransport {
   return async (
     method: "GET" | "POST",
@@ -43,13 +72,9 @@ function createDefaultTransport(): HttpTransport {
     const bridge =
       typeof window !== "undefined" ? window.MonolithAndroid : undefined;
 
-    if (bridge && typeof bridge.httpRequest === "function") {
-      const raw = bridge.httpRequest(
-        method,
-        url,
-        JSON.stringify(headers),
-        body ?? ""
-      );
+    const timeout = url.endsWith("/sync/attachment") ? 35_000 : 9_000;
+    if (bridge) {
+      const raw = await nativeRequest(bridge, method, url, headers, body ?? "", timeout);
       try {
         const parsed = JSON.parse(raw) as Partial<HttpResponseLike>;
         return {
@@ -68,17 +93,17 @@ function createDefaultTransport(): HttpTransport {
       }
     }
 
-    const response = await fetch(url, {
-      method,
-      headers,
-      body: method === "POST" ? body : undefined,
-    });
-    const text = await response.text();
-    return {
-      ok: response.ok,
-      status: response.status,
-      body: text,
-    };
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(url, {
+        method, headers, signal: controller.signal,
+        body: method === "POST" ? body : undefined,
+      });
+      return { ok: response.ok, status: response.status, body: await response.text() };
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }
 
@@ -162,6 +187,9 @@ export class MonolithLanClient {
 
   async fetchState(): Promise<LanSyncStatePayload> {
     const state = await this.requestJson<LanSyncStatePayload>("GET", "/sync/state");
+    if (!isSyncState(state)) {
+      throw new LanSyncError("Invalid desktop study state.", 200, "HTTP_ERROR");
+    }
     return {
       ...state,
       allowlist: sanitizeAllowlist(state.allowlist),

@@ -70,6 +70,13 @@ function getReasonLabel(reason: MobileLockEvaluation["reason"]): {
         bannerClass: "status-banner warn",
         badgeClass: "badge badge-warn",
       };
+    case "DESKTOP_EXEMPT":
+      return {
+        headline: "Desktop Lock Cleared",
+        detail: "Today's desktop exemption is active. The normal schedule resumes tomorrow.",
+        bannerClass: "status-banner done",
+        badgeClass: "badge badge-done",
+      };
     case "SESSION_DONE":
       return {
         headline: "Session Completed",
@@ -170,6 +177,51 @@ export function renderLockdownScreen(
         .join("")
     : `<li class="muted">No timelapse sessions recorded yet.</li>`;
 
+  // Patch live values without detaching the camera input, keyboard, modal,
+  // orientation selector or their event handlers.
+  const banner = container.querySelector<HTMLElement>(".status-banner");
+  if (banner) {
+    const connection = container.querySelector<HTMLElement>(".topbar .badge")!;
+    connection.className = props.isOnline ? "badge badge-done" : "badge badge-warn";
+    connection.textContent = props.isOnline ? "ONLINE" : "OFFLINE";
+    banner.className = info.bannerClass;
+    const badge = banner.querySelector<HTMLElement>(".badge")!;
+    badge.className = info.badgeClass;
+    badge.textContent = evaluation.reason;
+    banner.querySelector(".status-headline")!.textContent = info.headline;
+    banner.querySelector(".status-meta")!.textContent = info.detail;
+    banner.querySelectorAll(".feedback").forEach(el => el.remove());
+    for (const [text, style] of [
+      [props.syncError, "feedback warn"],
+      [evaluation.rollover_reset ? "New day detected. Previous day status cleared with zero rollover debt." : "", "feedback"],
+    ] as const) {
+      if (!text) continue;
+      const note = document.createElement("div");
+      note.className = style;
+      note.textContent = text;
+      banner.append(note);
+    }
+    const values = [evaluation.effective_date, evaluation.effective_status, course, mode,
+      evaluation.soft_warning_time, evaluation.deadline_time];
+    container.querySelectorAll(".kv-grid .kv-value").forEach((el, i) => {
+      el.textContent = values[i];
+    });
+    container.querySelector("#last-sync")!.textContent = props.lastSyncedAt ?? "never";
+    const reel = container.querySelector<HTMLButtonElement>("#btn-toggle-reel-timer")!;
+    const active = props.activeReelStartMs !== null;
+    reel.classList.toggle("btn-done", active);
+    reel.textContent = active ? "Stop & Log Timer" : "Start Session Timer";
+    container.querySelector("#reel-timer")!.textContent = formatDuration(activeElapsedSec);
+    const logs = container.querySelector(".session-log")!;
+    if (logs.innerHTML !== recentLogsHtml) logs.innerHTML = recentLogsHtml;
+    const date = container.querySelector("#bypass-date")!;
+    if (date.textContent !== evaluation.effective_date) {
+      date.textContent = evaluation.effective_date;
+      container.querySelector<HTMLButtonElement>("#btn-cancel-bypass")!.click();
+    }
+    return;
+  }
+
   container.innerHTML = `
     <header class="topbar">
       <div class="brand">
@@ -232,7 +284,7 @@ export function renderLockdownScreen(
         </div>
       </div>
       <p class="muted" style="margin:10px 0 0;">
-        Last sync: <span class="mono">${escapeHtml(props.lastSyncedAt ?? "never")}</span>
+        Last sync: <span id="last-sync" class="mono">${escapeHtml(props.lastSyncedAt ?? "never")}</span>
       </p>
     </section>
 
@@ -316,7 +368,7 @@ export function renderLockdownScreen(
     <div id="bypass-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="bypass-modal-title">
       <div class="modal-panel">
         <h2 id="bypass-modal-title" class="status-headline" style="font-size:1.1rem;">Emergency Bypass Confirmation</h2>
-        <p class="muted">Type the exact phrase below to log a local bypass for today (${escapeHtml(evaluation.effective_date)}):</p>
+        <p class="muted">Type the exact phrase below to log a local bypass for today (<span id="bypass-date">${escapeHtml(evaluation.effective_date)}</span>):</p>
         <div class="phrase-box">${escapeHtml(EMERGENCY_BYPASS_PHRASE)}</div>
 
         <div class="field">
@@ -385,10 +437,12 @@ export function renderLockdownScreen(
     uploadFeedback.textContent = `Uploading ${file.name} (${formatBytes(file.size)})...`;
 
     try {
+      const uploadDay = getLocalDateString();
+      photoInput.disabled = true;
       const base64 = await fileToBase64(file);
       const client = new MonolithLanClient(props.config);
       const result = await client.uploadAttachment({
-        date: getLocalDateString(),
+        date: uploadDay,
         filename: file.name,
         mime_type: file.type,
         data_base64: base64,
@@ -401,6 +455,7 @@ export function renderLockdownScreen(
       uploadFeedback.textContent =
         err instanceof Error ? err.message : "Upload failed.";
     } finally {
+      photoInput.disabled = false;
       photoInput.value = "";
     }
   });
@@ -410,7 +465,7 @@ export function renderLockdownScreen(
   });
 
   container.querySelector("#btn-toggle-reel-timer")?.addEventListener("click", () => {
-    if (props.activeReelStartMs !== null) {
+    if (container.querySelector("#btn-toggle-reel-timer")?.classList.contains("btn-done")) {
       props.onStopReelSession();
     } else {
       props.onStartReelSession();
@@ -460,9 +515,13 @@ export function renderLockdownScreen(
     phraseInput?.focus();
   });
 
-  cancelBypassBtn?.addEventListener("click", () => {
+  function closeBypass(): void {
     modal?.classList.add("hidden");
-  });
+    if (phraseInput) phraseInput.value = "";
+    if (reasonInput) reasonInput.value = "";
+    updateBypassValidation();
+  }
+  cancelBypassBtn?.addEventListener("click", closeBypass);
 
   phraseInput?.addEventListener("input", updateBypassValidation);
 
@@ -473,13 +532,22 @@ export function renderLockdownScreen(
       updateBypassValidation();
       return;
     }
+    if (container.querySelector("#bypass-date")?.textContent !== getLocalDateString()) {
+      closeBypass();
+      void props.onSyncNow();
+      return;
+    }
     const entry: LocalBypassAuditEntry = {
-      date: evaluation.effective_date,
+      date: getLocalDateString(),
       confirmation_phrase: phraseInput.value.trim(),
       reason: reasonInput?.value.trim() ?? "",
       created_at: new Date().toISOString(),
     };
-    modal?.classList.add("hidden");
-    props.onRecordBypass(entry);
+    try {
+      props.onRecordBypass(entry);
+      closeBypass();
+    } catch {
+      if (bypassFeedback) bypassFeedback.textContent = "Could not save bypass. Please retry.";
+    }
   });
 }

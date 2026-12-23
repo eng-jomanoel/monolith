@@ -435,6 +435,19 @@ async fn handle_sync_state(pool: &SqlitePool, today: NaiveDate) -> Result<String
         blocker_cfg.enabled && now_time >= deadline_time
     };
 
+    // A false lock alone also means "before the deadline" on older clients.
+    // Only explicit, dated exceptions can suppress the phone's fallback.
+    let lock_exemption = if ctx.session.status == SessionStatus::Done {
+        None
+    } else if has_bypass {
+        Some("BYPASSED".to_owned())
+    } else if ctx.is_buffer_off || ctx.session.status == SessionStatus::Skipped {
+        Some("OFF_DAY".to_owned())
+    } else if !blocker_cfg.enabled && !lock_active {
+        Some("DISABLED".to_owned())
+    } else {
+        None
+    };
     let payload = LanSyncStatePayload {
         date: ctx.session.date,
         course: ctx.session.course,
@@ -443,6 +456,7 @@ async fn handle_sync_state(pool: &SqlitePool, today: NaiveDate) -> Result<String
         deadline_time: blocker_cfg.deadline_time,
         soft_warning_time: blocker_cfg.soft_warning_time,
         lock_active,
+        lock_exemption,
         allowlist: A36_REQUIRED_ALLOWLIST
             .iter()
             .map(|s| s.to_string())
@@ -568,8 +582,15 @@ async fn handle_sync_attachment(
         data_base64: b64_payload.to_string(),
     };
 
-    let updated_session =
-        match attachments::save_session_image(pool, app_data_dir, today, &save_payload).await {
+    let source_device = req
+        .source_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEVICE_TARGET);
+
+    let (updated_session, inbox_item) =
+        match attachments::save_image(pool, app_data_dir, today, &save_payload, Some(source_device)).await {
             Ok(s) => s,
             Err(err) => {
                 let (code, reason) = match err {
@@ -583,46 +604,6 @@ async fn handle_sync_attachment(
                 return (code, reason, json!({ "error": err.to_string() }).to_string());
             }
         };
-
-    let attached = match updated_session.attached_images.last() {
-        Some(a) => a,
-        None => {
-            return (
-                500,
-                "Internal Server Error",
-                json!({ "error": "attachment was not persisted on session" }).to_string(),
-            );
-        }
-    };
-
-    let source_device = req
-        .source_device
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEVICE_TARGET);
-
-    let inbox_item = match db::insert_lan_inbox_item(
-        pool,
-        &updated_session.date,
-        &attached.filename,
-        &attached.stored_path,
-        &attached.mime_type,
-        attached.size_bytes as i64,
-        source_device,
-        &attached.created_at,
-    )
-    .await
-    {
-        Ok(item) => item,
-        Err(err) => {
-            return (
-                500,
-                "Internal Server Error",
-                json!({ "error": err.to_string() }).to_string(),
-            );
-        }
-    };
 
     let resp = json!({
         "ok": true,

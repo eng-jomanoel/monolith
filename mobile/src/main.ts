@@ -53,6 +53,26 @@ let pairingConfig: PairingConfig | null = store.getPairingConfig();
 let cachedState: LanSyncStatePayload | null = store.getCachedState();
 let viewMode: ViewMode = pairingConfig ? "lockdown" : "pairing";
 let isOnline = false;
+let activeSync: Promise<void> | null = null;
+let generation = 0;
+let heartbeatAt = 0;
+
+function invalidateSync(): void {
+  generation++;
+  activeSync = null;
+  heartbeatAt = 0;
+}
+
+function heartbeat(client: MonolithLanClient): void {
+  const now = Date.now();
+  if (heartbeatAt && now >= heartbeatAt && now - heartbeatAt < 60_000) return;
+  heartbeatAt = now;
+  const current = generation;
+  void client.sendHeartbeat().catch(() => {
+    if (generation === current) heartbeatAt = 0;
+  });
+}
+
 let syncError: string | null = null;
 let lastSyncedAt: string | null = cachedState?.synced_at ?? null;
 let activeReelStartMs: number | null = null;
@@ -74,13 +94,16 @@ function render(): void {
       isOnline,
       lastError: syncError,
       onSavedAndSynced: (config: PairingConfig, state: LanSyncStatePayload) => {
+        if (viewMode !== "pairing") return;
+        store.savePairingConfig(config);
+        store.saveCachedState(state);
+        invalidateSync();
         pairingConfig = config;
         cachedState = state;
         lastSyncedAt = state.synced_at || new Date().toISOString();
         isOnline = true;
         syncError = null;
-        store.savePairingConfig(config);
-        store.saveCachedState(state);
+        heartbeat(new MonolithLanClient(config));
         viewMode = "lockdown";
         render();
       },
@@ -88,6 +111,7 @@ function render(): void {
         ? () => {
             viewMode = "lockdown";
             render();
+            void syncFromDesktop();
           }
         : undefined,
     });
@@ -119,6 +143,7 @@ function render(): void {
     keepScreenOn,
     onSyncNow: syncFromDesktop,
     onOpenPairing: () => {
+      invalidateSync();
       viewMode = "pairing";
       render();
     },
@@ -189,49 +214,61 @@ function stopReelTimerDisplay(): void {
   }
 }
 
-async function syncFromDesktop(): Promise<void> {
-  if (!pairingConfig) {
-    isOnline = false;
-    render();
-    return;
-  }
-
-  try {
-    const client = new MonolithLanClient(pairingConfig);
-    const state = await client.fetchState();
+function syncFromDesktop(): Promise<void> {
+  if (!pairingConfig || viewMode !== "lockdown") return Promise.resolve();
+  if (activeSync) return activeSync;
+  const current = generation;
+  const client = new MonolithLanClient(pairingConfig);
+  activeSync = client.fetchState().then(state => {
+    if (current !== generation) return;
     cachedState = state;
-    lastSyncedAt = state.synced_at || new Date().toISOString();
+    lastSyncedAt = state.synced_at;
     isOnline = true;
     syncError = null;
-    store.saveCachedState(state);
-  } catch (err) {
+    heartbeat(client);
+    try {
+      store.saveCachedState(state);
+    } catch {
+      syncError = "Connected. Could not save the offline snapshot.";
+    }
+  }).catch((err: unknown) => {
+    if (current !== generation) return;
     isOnline = false;
-    syncError =
-      err instanceof Error
-        ? `Offline fallback active (${err.message})`
-        : "Offline fallback active.";
-  }
+    syncError = err instanceof Error
+      ? "Offline fallback active (" + err.message + ")"
+      : "Offline fallback active.";
+  }).finally(() => {
+    if (current !== generation) return;
+    activeSync = null;
+    if (viewMode === "lockdown") render();
+  });
+  return activeSync;
+}
 
-  if (viewMode === "lockdown") {
-    render();
-  }
+function resume(): void {
+  if (document.hidden || viewMode !== "lockdown") return;
+  render();
+  void syncFromDesktop();
 }
 
 applyNativeDeviceControls();
 render();
+if (pairingConfig) void syncFromDesktop();
 
-if (pairingConfig) {
-  void syncFromDesktop();
-}
+window.addEventListener("offline", () => {
+  invalidateSync();
+  isOnline = false;
+  syncError = "Offline fallback active.";
+  if (viewMode === "lockdown") render();
+});
+window.addEventListener("online", resume);
+window.addEventListener("pageshow", resume);
+document.addEventListener("visibilitychange", resume);
 
 window.setInterval(() => {
-  if (pairingConfig && viewMode === "lockdown") {
-    void syncFromDesktop();
-  }
+  if (!document.hidden) void syncFromDesktop();
 }, SYNC_POLL_INTERVAL_MS);
 
 window.setInterval(() => {
-  if (viewMode === "lockdown") {
-    render();
-  }
+  if (viewMode === "lockdown" && !document.hidden) render();
 }, OFFLINE_EVAL_INTERVAL_MS);

@@ -1203,7 +1203,7 @@ pub async fn run_feynman_gate(
 
     let feedback_json = serde_json::to_string(&feedback)?;
     let updated_session =
-        db::update_session_ai_result(pool, &payload.date, feedback.verdict, &feedback_json).await?;
+        db::update_session_ai_result(pool, &session, feedback.verdict, &feedback_json).await?;
 
     Ok(FeynmanGateResult {
         session: updated_session,

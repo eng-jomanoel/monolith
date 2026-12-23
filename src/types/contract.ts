@@ -319,6 +319,7 @@ export interface LanSyncStatePayload {
   deadline_time: string;
   soft_warning_time: string;
   lock_active: boolean;
+  lock_exemption?: "OFF_DAY" | "BYPASSED" | "DISABLED";
   allowlist: string[];
   device_target: string;
   offline_fallback_policy: string;

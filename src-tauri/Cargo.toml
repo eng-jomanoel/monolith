@@ -1,6 +1,6 @@
 [package]
 name = "ufpi-study-tracker"
-version = "0.1.0"
+version = "0.4.2"
 edition = "2021"
 description = "Local-first UFPI 2027.1 break recovery study tracker"
 

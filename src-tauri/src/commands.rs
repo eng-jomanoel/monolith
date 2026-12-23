@@ -6,7 +6,6 @@ use std::time::Duration;
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use sqlx::SqlitePool;
 use tauri::State;
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::attachments;
@@ -28,17 +27,33 @@ use crate::models::{
 const HEARTBEAT_CONNECTED_WINDOW_SECS: i64 = 120;
 const BLOCKER_TICK_INTERVAL_SECS: u64 = 30;
 
-pub struct BlockerTaskHandle {
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    join_handle: JoinHandle<()>,
+// The frontend and the background worker can wake together after suspend.
+// Share one evaluation and never replay a backlog of missed ticks.
+#[derive(Default)]
+struct BlockerMonitor {
+    last: tokio::sync::Mutex<Option<BlockerStatus>>,
 }
 
-impl BlockerTaskHandle {
-    fn stop(mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+impl BlockerMonitor {
+    async fn evaluate(
+        &self, pool: &SqlitePool, today: NaiveDate, force: bool,
+    ) -> Result<BlockerStatus, AppError> {
+        let mut last = self.last.lock().await;
+        let now = Local::now();
+        if let Some(status) = last.as_ref().filter(|_| !force) {
+            if let Ok(at) = DateTime::parse_from_rfc3339(&status.evaluated_at) {
+                let age = now.signed_duration_since(at).num_milliseconds();
+                if status.date == engine::format_date(today)
+                    && (0..29_000).contains(&age)
+                    && at.timestamp().div_euclid(60) == now.timestamp().div_euclid(60)
+                {
+                    return Ok(status.clone());
+                }
+            }
         }
-        self.join_handle.abort();
+        let status = blocker::evaluate_current_day(pool, today, now.time()).await?;
+        *last = Some(status.clone());
+        Ok(status)
     }
 }
 
@@ -46,8 +61,8 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub app_data_dir: PathBuf,
     pub date_override: Arc<Mutex<Option<NaiveDate>>>,
-    pub blocker_task: Mutex<Option<BlockerTaskHandle>>,
-    pub blocker_last_status: Arc<Mutex<Option<BlockerStatus>>>,
+    blocker_task: Mutex<Option<JoinHandle<()>>>,
+    monitor: Arc<BlockerMonitor>,
     pub lan_server: tokio::sync::Mutex<Option<LanSyncServerHandle>>,
 }
 
@@ -58,7 +73,7 @@ impl AppState {
             app_data_dir,
             date_override: Arc::new(Mutex::new(None)),
             blocker_task: Mutex::new(None),
-            blocker_last_status: Arc::new(Mutex::new(None)),
+            monitor: Arc::new(BlockerMonitor::default()),
             lan_server: tokio::sync::Mutex::new(None),
         }
     }
@@ -80,18 +95,49 @@ impl AppState {
         Ok(())
     }
 
-    fn is_blocker_armed(&self) -> bool {
-        self.blocker_task
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+    pub async fn start_monitor(&self) -> Result<(), AppError> {
+        let mut task = self.blocker_task.lock()
+            .map_err(|_| AppError::Validation("blocker task lock poisoned".into()))?;
+        if task.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            return Ok(());
+        }
+        let pool = self.pool.clone();
+        let monitor = self.monitor.clone();
+        let date_override = self.date_override.clone();
+        *task = Some(tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(BLOCKER_TICK_INTERVAL_SECS));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let today = match date_override.lock() {
+                    Ok(day) => day.unwrap_or_else(engine::local_today),
+                    Err(_) => break,
+                };
+                if let Err(err) = monitor.evaluate(&pool, today, false).await {
+                    eprintln!("Blocker evaluation failed: {err}");
+                }
+            }
+        }));
+        Ok(())
     }
 
-    fn store_blocker_status(&self, status: &BlockerStatus) {
-        if let Ok(mut guard) = self.blocker_last_status.lock() {
-            *guard = Some(status.clone());
+    pub async fn shutdown_monitor(&self) -> Result<(), AppError> {
+        let handle = self.blocker_task.lock()
+            .map_err(|_| AppError::Validation("blocker task lock poisoned".into()))?.take();
+        if let Some(task) = handle {
+            task.abort();
+            let _ = task.await;
         }
+        let mut last = self.monitor.last.lock().await;
+        *last = None;
+        blocker::release_on_exit(&self.pool).await
     }
+
+    async fn refresh_blocker(&self, force: bool) -> Result<BlockerStatus, AppError> {
+        self.start_monitor().await?;
+        self.monitor.evaluate(&self.pool, self.active_today()?, force).await
+    }
+
 }
 
 #[tauri::command]
@@ -113,27 +159,52 @@ pub async fn get_today_context(
     engine::get_today_context(&state.pool, today).await
 }
 
+// Older callers omit expected_date. The desktop supplies its displayed day
+// so delayed commands cannot start or update the following day's session.
+fn checked_day(today: NaiveDate, expected_date: Option<String>) -> Result<NaiveDate, AppError> {
+    if expected_date.is_some_and(|date| date != engine::format_date(today)) {
+        return Err(AppError::Validation("The session date changed. Refresh Today.".into()));
+    }
+    Ok(today)
+}
+
+#[cfg(test)]
+#[test]
+fn stale_timer_day_is_rejected() {
+    let day = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+    assert!(checked_day(day, Some("2026-12-21".into())).is_err());
+    assert_eq!(checked_day(day, Some(day.to_string())).unwrap(), day);
+    assert_eq!(checked_day(day, None).unwrap(), day);
+}
+
 #[tauri::command]
 pub async fn set_session_mode(
     state: State<'_, AppState>,
     mode: SessionMode,
+    expected_date: Option<String>,
 ) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
+    let today = checked_day(state.active_today()?, expected_date)?;
     engine::set_session_mode(&state.pool, today, mode).await
 }
 
 #[tauri::command]
-pub async fn start_session(state: State<'_, AppState>) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
-    engine::start_session(&state.pool, today).await
+pub async fn start_session(
+    state: State<'_, AppState>,
+    expected_date: Option<String>,
+) -> Result<SessionRecord, AppError> {
+    let today = checked_day(state.active_today()?, expected_date)?;
+    let session = engine::start_session(&state.pool, today).await?;
+    *state.monitor.last.lock().await = None;
+    Ok(session)
 }
 
 #[tauri::command]
 pub async fn update_session_timer(
     state: State<'_, AppState>,
     actual_minutes: i64,
+    expected_date: Option<String>,
 ) -> Result<SessionRecord, AppError> {
-    let today = state.active_today()?;
+    let today = checked_day(state.active_today()?, expected_date)?;
     engine::update_session_timer(&state.pool, today, actual_minutes).await
 }
 
@@ -154,13 +225,9 @@ pub async fn mark_session_done(
     let today = state.active_today()?;
     let session = engine::mark_session_done(&state.pool, today, &payload).await?;
 
-    if let Ok(mut status) =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), false, None).await
-    {
-        status.armed = state.is_blocker_armed();
-        state.store_blocker_status(&status);
+    if let Err(err) = state.refresh_blocker(true).await {
+        eprintln!("Could not refresh blocker after completion: {err}");
     }
-
     Ok(session)
 }
 
@@ -269,89 +336,17 @@ pub async fn deadline_blocker_arm(
             hosts_block_enabled: existing.hosts_block_enabled,
             blocked_domains: existing.blocked_domains,
         };
-        let _ = db::update_blocker_config(&state.pool, &updated_input).await?;
+        let _ = blocker::update_config(&state.pool, &updated_input).await?;
     }
 
-    let previous = state
-        .blocker_task
-        .lock()
-        .map_err(|_| AppError::Validation("blocker task lock poisoned".to_string()))?
-        .take();
-    if let Some(handle) = previous {
-        handle.stop();
-    }
-
-    let pool = state.pool.clone();
-    let date_override = Arc::clone(&state.date_override);
-    let last_status = Arc::clone(&state.blocker_last_status);
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
-    let join_handle = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(BLOCKER_TICK_INTERVAL_SECS));
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                _ = &mut shutdown_rx => {
-                    break;
-                }
-                _ = interval.tick() => {
-                    let today = date_override
-                        .lock()
-                        .ok()
-                        .and_then(|g| *g)
-                        .unwrap_or_else(engine::local_today);
-                    if let Ok(mut status) =
-                        blocker::evaluate_blocker_tick(&pool, today, Local::now().time(), false, None).await
-                    {
-                        status.armed = true;
-                        if let Ok(mut guard) = last_status.lock() {
-                            *guard = Some(status);
-                        }
-                    }
-                }
-            }
-        }
-    });
-
-    {
-        let mut guard = state
-            .blocker_task
-            .lock()
-            .map_err(|_| AppError::Validation("blocker task lock poisoned".to_string()))?;
-        *guard = Some(BlockerTaskHandle {
-            shutdown_tx: Some(shutdown_tx),
-            join_handle,
-        });
-    }
-
-    let today = state.active_today()?;
-    let is_buffer_off = engine::get_today_context(&state.pool, today)
-        .await
-        .map(|ctx| ctx.is_buffer_off)
-        .unwrap_or(false);
-    let mut status =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), is_buffer_off, None)
-            .await?;
-    status.armed = true;
-    state.store_blocker_status(&status);
-    Ok(status)
+    state.refresh_blocker(true).await
 }
 
 #[tauri::command]
 pub async fn deadline_blocker_status(
     state: State<'_, AppState>,
 ) -> Result<BlockerStatus, AppError> {
-    let today = state.active_today()?;
-    let is_buffer_off = engine::get_today_context(&state.pool, today)
-        .await
-        .map(|ctx| ctx.is_buffer_off)
-        .unwrap_or(false);
-    let mut status =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), is_buffer_off, None)
-            .await?;
-    status.armed = state.is_blocker_armed();
-    state.store_blocker_status(&status);
-    Ok(status)
+    state.refresh_blocker(false).await
 }
 
 #[tauri::command]
@@ -359,14 +354,8 @@ pub async fn deadline_blocker_update_config(
     state: State<'_, AppState>,
     config: BlockerConfigInput,
 ) -> Result<BlockerConfig, AppError> {
-    let updated = db::update_blocker_config(&state.pool, &config).await?;
-    let today = state.active_today()?;
-    if let Ok(mut status) =
-        blocker::evaluate_blocker_tick(&state.pool, today, Local::now().time(), false, None).await
-    {
-        status.armed = state.is_blocker_armed();
-        state.store_blocker_status(&status);
-    }
+    let updated = blocker::update_config(&state.pool, &config).await?;
+    state.refresh_blocker(true).await?;
     Ok(updated)
 }
 
@@ -376,9 +365,9 @@ pub async fn deadline_blocker_bypass(
     payload: BlockerBypassPayload,
 ) -> Result<BlockerBypassResult, AppError> {
     let today = state.active_today()?;
-    let mut result = blocker::record_emergency_bypass(&state.pool, today, &payload).await?;
-    result.blocker_status.armed = state.is_blocker_armed();
-    state.store_blocker_status(&result.blocker_status);
+    let mut last = state.monitor.last.lock().await;
+    let result = blocker::record_emergency_bypass(&state.pool, today, &payload).await?;
+    *last = Some(result.blocker_status.clone());
     Ok(result)
 }
 
@@ -559,4 +548,35 @@ pub async fn lan_sync_rotate_token(state: State<'_, AppState>) -> Result<LanSync
 #[tauri::command]
 pub async fn lan_sync_inbox_list(state: State<'_, AppState>) -> Result<Vec<LanInboxItem>, AppError> {
     db::get_lan_inbox_items(&state.pool).await
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn repeated_start_uses_one_worker_and_shutdown_stops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::init_pool(&dir.path().join("sessions.db")).await.unwrap();
+        let state = AppState::new(pool, dir.path().into());
+        state.set_override(Some(engine::parse_date("2026-12-22").unwrap())).unwrap();
+        state.start_monitor().await.unwrap();
+        let id = state.blocker_task.lock().unwrap().as_ref().unwrap().id();
+        state.start_monitor().await.unwrap();
+        assert_eq!(state.blocker_task.lock().unwrap().as_ref().unwrap().id(), id);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if state.monitor.last.lock().await.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        let status = state.refresh_blocker(false).await.unwrap();
+        assert_eq!(status.date, "2026-12-22");
+        assert!(status.dry_run && status.armed);
+        state.shutdown_monitor().await.unwrap();
+        assert!(state.blocker_task.lock().unwrap().is_none());
+        assert!(state.monitor.last.lock().await.is_none());
+    }
 }

@@ -206,13 +206,28 @@ fn decode_image_base64(input: &str) -> Result<Vec<u8>, AppError> {
     Ok(bytes)
 }
 
+// Both the desktop and LAN replace the same JSON array. Hold the lock from
+// reading that array through committing the new version, including removals.
+static IMAGE_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn save_session_image(
     pool: &SqlitePool,
     app_data_dir: &Path,
     today: NaiveDate,
     payload: &SaveImagePayload,
 ) -> Result<SessionRecord, AppError> {
+    Ok(save_image(pool, app_data_dir, today, payload, None).await?.0)
+}
+
+pub(crate) async fn save_image(
+    pool: &SqlitePool,
+    app_data_dir: &Path,
+    today: NaiveDate,
+    payload: &SaveImagePayload,
+    source: Option<&str>,
+) -> Result<(SessionRecord, Option<crate::models::LanInboxItem>), AppError> {
     let _validated_date = engine::parse_date(&payload.date)?;
+    let _guard = IMAGE_EDIT.lock().await;
     let mut session =
         engine::require_mutable_session_for_date(pool, today, &payload.date).await?;
 
@@ -252,7 +267,7 @@ pub async fn save_session_image(
     };
 
     session.attached_images.push(attachment);
-    match db::update_attached_images(pool, &payload.date, &session.attached_images).await {
+    match db::persist_images(pool, &payload.date, &session.attached_images, source).await {
         Ok(updated) => Ok(updated),
         Err(err) => {
             let _ = fs::remove_file(&target_path);
@@ -268,6 +283,7 @@ pub async fn remove_session_image(
     payload: &RemoveImagePayload,
 ) -> Result<SessionRecord, AppError> {
     let _validated_date = engine::parse_date(&payload.date)?;
+    let _guard = IMAGE_EDIT.lock().await;
     let mut session =
         engine::require_mutable_session_for_date(pool, today, &payload.date).await?;
 

@@ -523,6 +523,54 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         inbox[0].stored_path
     );
 
+    // A desktop image and a camera upload can arrive while a draft is open.
+    let draft = ufpi_study_tracker_lib::models::SaveDraftPayload {
+        date: today.to_string(), report_syntax: ReportSyntax::Plain,
+        report_text: "Beam equilibrium".into(), next_problem_pointer: "Section 4".into(),
+    };
+    engine::save_session_draft(&pool, today, &draft).await.unwrap();
+    let local = ufpi_study_tracker_lib::models::SaveImagePayload {
+        date: today.to_string(), filename: "local.png".into(),
+        mime_type: "image/png".into(), data_base64: png_b64.clone(),
+    };
+    let upload = || client.post(format!("{base_url}/sync/attachment"))
+        .header("X-Pairing-Token", &token)
+        .json(&json!({"date": today.to_string(), "filename": "phone.png",
+            "mime_type": "image/png", "data_base64": png_b64})).send();
+    let (desktop, phone) = tokio::join!(
+        ufpi_study_tracker_lib::attachments::save_session_image(&pool, &app_data_dir, today, &local),
+        upload(),
+    );
+    desktop.unwrap();
+    assert_eq!(phone.unwrap().status(), StatusCode::CREATED);
+    let merged = engine::get_today_context(&pool, today).await.unwrap().session;
+    assert_eq!(merged.attached_images.len(), 3);
+    assert_eq!(merged.report_text, draft.report_text);
+    assert_eq!(merged.next_problem_pointer, draft.next_problem_pointer);
+    let inbox = db::get_lan_inbox_items(&pool).await.unwrap();
+    assert_eq!(inbox.len(), 2);
+    assert_eq!(inbox[0].filename, "phone.png");
+
+    // Failed inbox writes cannot leave a phantom photo or a duplicate on retry.
+    sqlx::query("CREATE TRIGGER fail_inbox BEFORE INSERT ON lan_sync_inbox
+                 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .execute(&pool).await.unwrap();
+    assert_eq!(upload().await.unwrap().status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let after = engine::get_today_context(&pool, today).await.unwrap().session;
+    assert_eq!(after.attached_images, merged.attached_images);
+    assert_eq!(count_files_recursive(&canonical_expected_dir), 3);
+
+    // The companion needs an explicit exception, even after the deadline.
+    blocker::record_emergency_bypass(
+        &pool, today, &bypass_payload(EMERGENCY_BYPASS_PHRASE, "test"),
+    ).await.unwrap();
+    let exempt: LanSyncStatePayload = client
+        .get(format!("{base_url}/sync/state"))
+        .header("X-Pairing-Token", &token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(!exempt.lock_active);
+    assert_eq!(exempt.lock_exemption.as_deref(), Some("BYPASSED"));
+
     // 6. Mark session DONE -> GET /sync/state returns lock_active == false.
     let _ = engine::mark_session_done(
         &pool,
@@ -552,6 +600,7 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
         .await
         .expect("parse DONE LanSyncStatePayload");
     assert_eq!(state_done.status, SessionStatus::Done);
+    assert!(state_done.lock_exemption.is_none());
     assert!(
         !state_done.lock_active,
         "lock_active must be false when DONE"
@@ -568,4 +617,90 @@ async fn lan_sync_server_auth_state_heartbeat_attachments_and_shutdown() {
             .is_err(),
         "server must stop accepting connections after shutdown"
     );
+}
+
+#[tokio::test]
+async fn earned_saturday_stays_off_after_cutoff() {
+    let (_tmp, pool, _) = setup_env().await;
+    for day in 21..=25 {
+        let today = d(&format!("2026-12-{day}"));
+        engine::get_today_context(&pool, today).await.unwrap();
+        sqlx::query("UPDATE sessions SET status = 'DONE' WHERE date = ?1")
+            .bind(today.to_string()).execute(&pool).await.unwrap();
+    }
+    let status = blocker::evaluate_current_day(&pool, d("2026-12-26"), t("20:01")).await.unwrap();
+    assert_eq!(status.phase, BlockerPhase::OffDay);
+    assert!(!status.lock_active);
+    assert!(!status.deadline_triggered);
+}
+
+#[tokio::test]
+async fn restart_preserves_minutes_settings_and_only_todays_bypass() {
+    let (tmp, pool, _) = setup_env().await;
+    let today = d("2026-12-21");
+    let config = blocker_config_input("17:00", "18:00", true);
+    blocker::update_config(&pool, &config).await.unwrap();
+    engine::get_today_context(&pool, today).await.unwrap();
+    engine::start_session(&pool, today).await.unwrap();
+    engine::update_session_timer(&pool, today, 12).await.unwrap();
+    engine::update_session_timer(&pool, today, 10).await.unwrap();
+    let cutoff = blocker::evaluate_blocker_tick(&pool, today, t("18:01"), false, Some(vec![]))
+        .await.unwrap();
+    assert!(cutoff.lock_active);
+    pool.close().await;
+
+    let path = tmp.path().join("config").join("study_tracker.db");
+    let pool = db::init_pool(&path).await.unwrap();
+    let restored = engine::get_today_context(&pool, today).await.unwrap().session;
+    assert_eq!(restored.actual_minutes, 12);
+    assert_eq!(restored.deadline_triggered, 1);
+    let cutoff = blocker::evaluate_blocker_tick(&pool, today, t("18:02"), false, Some(vec![]))
+        .await.unwrap();
+    assert!(cutoff.lock_active && cutoff.dry_run);
+    blocker::record_emergency_bypass(
+        &pool, today, &bypass_payload(EMERGENCY_BYPASS_PHRASE, "urgent"),
+    ).await.unwrap();
+    pool.close().await;
+
+    let pool = db::init_pool(&path).await.unwrap();
+    let unlocked = blocker::evaluate_current_day(&pool, today, t("18:05")).await.unwrap();
+    assert_eq!(unlocked.phase, BlockerPhase::Bypassed);
+    assert!(!unlocked.lock_active);
+    let tomorrow = d("2026-12-22");
+    let warning = blocker::evaluate_current_day(&pool, tomorrow, t("17:05")).await.unwrap();
+    assert_eq!(warning.phase, BlockerPhase::SoftWarning);
+    assert!(!warning.bypass_used);
+    let locked = blocker::evaluate_blocker_tick(&pool, tomorrow, t("18:00"), false, Some(vec![]))
+        .await.unwrap();
+    assert_eq!(locked.phase, BlockerPhase::HardCutoff);
+    assert!(locked.lock_active);
+}
+
+#[tokio::test]
+async fn failed_audit_rolls_back_bypass_flag() {
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-21");
+    engine::get_today_context(&pool, day).await.unwrap();
+    sqlx::query("CREATE TRIGGER audit_failure BEFORE INSERT ON blocker_bypass_audit
+                 BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .execute(&pool).await.unwrap();
+    let result = blocker::record_emergency_bypass(
+        &pool, day, &bypass_payload(EMERGENCY_BYPASS_PHRASE, "urgent"),
+    ).await;
+    assert!(result.is_err());
+    let session = engine::get_today_context(&pool, day).await.unwrap().session;
+    assert_eq!(session.bypass_used, 0);
+    assert!(!db::has_blocker_bypass_for_date(&pool, &day.to_string()).await.unwrap());
+}
+
+#[tokio::test]
+async fn simultaneous_resume_and_poll_open_one_session() {
+    let (_tmp, pool, _) = setup_env().await;
+    let day = d("2026-12-22");
+    let (a, b) = tokio::join!(
+        engine::get_today_context(&pool, day),
+        blocker::evaluate_current_day(&pool, day, t("10:00")),
+    );
+    assert_eq!(a.unwrap().session.date, b.unwrap().date);
+    assert_eq!(db::get_all_sessions_desc(&pool).await.unwrap().len(), 1);
 }

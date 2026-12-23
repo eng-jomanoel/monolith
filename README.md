@@ -53,6 +53,12 @@ Built as a stark monochrome dark-mode **Windows 10 Pro** desktop app (**Tauri v2
 
 ## Downloads & Builds
 
+**0.4.2 is a local test candidate** on `stabilize/jan-04-2027`. The download links below point to the earlier tagged build.
+
+**Upgrading Android?** Keep the existing app installed. The 0.4.2 local debug APK uses a different signing certificate from the published `v0.4.1-test` APK. Install **Monolith A36 Preview** alongside it and pair Preview separately. The original app retains its local history. Preview has its own storage and sends uploads to the same desktop session.
+
+For same-signer updates, follow the [APK compatibility checks in BUILD.md](BUILD.md#keeping-an-older-a36-installation) before installing. The Windows candidate keeps the existing application identity and database location. Back up the closed app’s data and attachments before upgrading.
+
 - **Latest test release (`v0.4.1-test`):** [GitHub Releases](https://github.com/eng-jomanoel/monolith/releases/tag/v0.4.1-test)
   - Windows 10 Pro installer: `monolith-windows-x64-v0.4.1-test-setup.exe`
   - Samsung Galaxy A36 APK: `monolith-galaxy-a36-v0.4.1-test-debug.apk`
@@ -81,7 +87,7 @@ Built as a stark monochrome dark-mode **Windows 10 Pro** desktop app (**Tauri v2
 
 ## Verification
 
-Run all local checks on Windows PowerShell:
+Run the automated verification gate in Windows PowerShell. See [BUILD.md](BUILD.md) for the separate native installer and APK builds.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify/phase4-gate.ps1
@@ -93,6 +99,10 @@ This runs:
 - GitHub Actions YAML validation (`python scripts/verify/validate-workflow.py`)
 - Mobile TypeScript check, Vitest, and Vite build mirroring assets into `mobile/android/app/src/main/assets/www/`
 
-## License & Status
+## Acceptance status
 
-Personal study tool for local use. Current active branch: `feat/phase4-a36-ci` (`v0.4.1-test`).
+At the Stage 5 checkpoint (`54eeb6d`), all 100 automated tests passed across Rust (32), desktop (42), and mobile (26). The offline study test covers restart, manual completion, archive exports, a short session, and next-week re-entry.
+
+Isolated Windows installation and upgrade checks passed. On an Android 9 emulator, a same-signer update from version code 4 to 5 retained test data. Preview also launched alongside the historical APK.
+
+**Next check** — Pair the installed companion with the desktop, confirm the heartbeat, disconnect and reconnect, and verify the cached deadline and photo upload on the Galaxy A36. Physical-device acceptance is still pending.

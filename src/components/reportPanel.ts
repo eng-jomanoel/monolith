@@ -157,6 +157,27 @@ export class ReportPanelComponent {
 
   sync(session: SessionRecord, forceReplaceFields = false): void {
     const switchedDate = this.currentDate !== session.date;
+    if (switchedDate && this.session && ["dirty", "saving", "error"].includes(this.saveState)) {
+      // Yesterday may already be immutable. Keep the last edits available
+      // for copying without writing them to the new session or localStorage.
+      const recovery = document.createElement("dialog");
+      recovery.className = "panel";
+      const title = document.createElement("p");
+      title.textContent = "Day changed. Copy any unsaved edits from " + this.currentDate + " before closing.";
+      const text = document.createElement("textarea");
+      text.className = "report-textarea";
+      text.readOnly = true;
+      text.rows = 10;
+      text.value = this.reportText + "\n\n" + this.pointer;
+      const close = document.createElement("button");
+      close.textContent = "Close";
+      close.onclick = () => recovery.close();
+      recovery.onclose = () => recovery.remove();
+      recovery.append(title, text, close);
+      document.body.append(recovery);
+      recovery.showModal();
+      text.select();
+    }
     const prevVerdict = this.session?.ai_verdict;
     this.session = session;
     this.currentDate = session.date;
@@ -171,11 +192,11 @@ export class ReportPanelComponent {
       this.saveState = isTerminal ? "idle" : "saved";
 
       if (switchedDate) {
-        this.manualOverride = session.bypass_used === 1;
+        this.manualOverride = isTerminal && session.bypass_used === 1;
         const parsed = parseFeynmanFeedback(session.ai_feedback);
         this.overrideReason = parsed?.override_reason ?? "";
       } else if (isTerminal) {
-        this.manualOverride = session.bypass_used === 1;
+        this.manualOverride = isTerminal && session.bypass_used === 1;
         const parsed = parseFeynmanFeedback(session.ai_feedback);
         this.overrideReason = parsed?.override_reason ?? this.overrideReason;
       }
@@ -441,9 +462,15 @@ export class ReportPanelComponent {
     return this.session.status === "DONE" || this.session.status === "SKIPPED";
   }
 
+  private currentVerdict(): SessionRecord["ai_verdict"] {
+    if (!this.session || this.reportText !== this.session.report_text ||
+        this.syntax !== this.session.report_syntax) return "NOT_RUN";
+    return this.session.ai_verdict;
+  }
+
   private updateCompletionGuard(): void {
     const locked = this.isLocked();
-    const verdict = this.session?.ai_verdict ?? "NOT_RUN";
+    const verdict = this.currentVerdict();
     const bypassUsed = this.session?.bypass_used === 1;
     const needsOverride = verdict !== "PASS";
     const showOverrideBox = needsOverride || (locked && bypassUsed);
@@ -622,6 +649,7 @@ export class ReportPanelComponent {
 
   private scheduleDraftSave(): void {
     if (!this.session || this.isLocked()) return;
+    this.updateCompletionGuard();
     this.saveState = "dirty";
     this.renderSaveStatus();
     this.cancelPendingDraft();
@@ -633,6 +661,7 @@ export class ReportPanelComponent {
 
   private async flushDraftSave(): Promise<void> {
     if (!this.session || this.isLocked()) return;
+    const day = this.session.date;
     this.saveState = "saving";
     this.renderSaveStatus();
     try {
@@ -642,8 +671,10 @@ export class ReportPanelComponent {
         report_text: this.reportText,
         next_problem_pointer: this.pointer,
       });
+      if (day !== this.currentDate || this.draftTimerId !== null) return;
       this.saveState = "saved";
     } catch {
+      if (day !== this.currentDate || this.draftTimerId !== null) return;
       this.saveState = "error";
     }
     this.renderSaveStatus();
@@ -678,7 +709,7 @@ export class ReportPanelComponent {
   private async handleMarkDone(): Promise<void> {
     if (!this.session || this.isLocked() || this.isSubmitting) return;
 
-    const verdict = this.session.ai_verdict;
+    const verdict = this.currentVerdict();
     const isOverride = verdict !== "PASS";
     if (isOverride && !this.manualOverride) {
       return;

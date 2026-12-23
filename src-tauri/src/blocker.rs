@@ -159,45 +159,26 @@ fn windows_hosts_path() -> std::path::PathBuf {
 
 #[cfg(target_os = "windows")]
 fn strip_hosts_marker_block(content: &str) -> (String, bool) {
-    let line_ending = if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
-    let mut kept = Vec::new();
-    let mut in_block = false;
-    let mut removed_any = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed == HOSTS_BLOCK_START {
-            in_block = true;
-            removed_any = true;
-            continue;
-        }
-        if trimmed == HOSTS_BLOCK_END {
-            in_block = false;
-            removed_any = true;
-            continue;
-        }
-        if !in_block {
-            kept.push(line);
+    // Only remove complete marker pairs. Preserve unrelated lines byte for byte.
+    let mut kept = String::new();
+    let mut inside = false;
+    let mut changed = false;
+    for line in content.split_inclusive('\n') {
+        match line.trim() {
+            HOSTS_BLOCK_START if !inside => inside = true,
+            HOSTS_BLOCK_END if inside => {
+                changed = true;
+                inside = false;
+            }
+            HOSTS_BLOCK_START | HOSTS_BLOCK_END => return (content.to_owned(), false),
+            _ if !inside => kept.push_str(line),
+            _ => {}
         }
     }
-
-    if !removed_any {
-        return (content.to_string(), false);
+    if inside {
+        return (content.to_owned(), false);
     }
-
-    while kept.last().is_some_and(|l| l.trim().is_empty()) {
-        kept.pop();
-    }
-
-    let mut result = kept.join(line_ending);
-    if !result.is_empty() {
-        result.push_str(line_ending);
-    }
-    (result, true)
+    (kept, changed)
 }
 
 #[cfg(target_os = "windows")]
@@ -213,6 +194,9 @@ fn is_safe_domain(domain: &str) -> bool {
 #[cfg(target_os = "windows")]
 fn apply_hosts_marker_block(content: &str, domains: &[String]) -> String {
     let (stripped, _) = strip_hosts_marker_block(content);
+    if stripped.lines().any(|line| matches!(line.trim(), HOSTS_BLOCK_START | HOSTS_BLOCK_END)) {
+        return content.to_owned();
+    }
     let safe_domains: Vec<&str> = domains
         .iter()
         .map(|d| d.trim())
@@ -234,7 +218,6 @@ fn apply_hosts_marker_block(content: &str, domains: &[String]) -> String {
         if !out.ends_with('\n') {
             out.push_str(line_ending);
         }
-        out.push_str(line_ending);
     }
     out.push_str(HOSTS_BLOCK_START);
     out.push_str(line_ending);
@@ -252,7 +235,7 @@ fn remove_hosts_block_if_present() -> (bool, bool) {
     let path = windows_hosts_path();
     let content = match std::fs::read_to_string(&path) {
         Ok(c) => c,
-        Err(_) => return (false, false),
+        Err(err) => return (true, err.kind() == std::io::ErrorKind::PermissionDenied),
     };
     let (updated, changed) = strip_hosts_marker_block(&content);
     if !changed {
@@ -295,6 +278,44 @@ fn ensure_hosts_block(_domains: &[String]) -> (bool, bool) {
     (false, false)
 }
 
+// Serialize background ticks, foreground polling and configuration changes.
+static BLOCKER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn release_on_exit(pool: &SqlitePool) -> Result<(), AppError> {
+    let _guard = BLOCKER_LOCK.lock().await;
+    if !db::get_blocker_config(pool).await?.dry_run {
+        let (active, denied) = remove_hosts_block_if_present();
+        if active || denied {
+            return Err(AppError::Validation("Could not remove the managed hosts block.".into()));
+        }
+    }
+    Ok(())
+}
+
+pub async fn update_config(
+    pool: &SqlitePool,
+    input: &crate::models::BlockerConfigInput,
+) -> Result<crate::models::BlockerConfig, AppError> {
+    let _guard = BLOCKER_LOCK.lock().await;
+    let previous = db::get_blocker_config(pool).await?;
+    if !previous.dry_run && input.dry_run {
+        let (active, denied) = remove_hosts_block_if_present();
+        if active || denied {
+            return Err(AppError::Validation("Could not remove the active hosts block before dry-run.".into()));
+        }
+    }
+    db::update_blocker_config(pool, input).await
+}
+
+pub async fn evaluate_current_day(
+    pool: &SqlitePool,
+    today: NaiveDate,
+    now: NaiveTime,
+) -> Result<BlockerStatus, AppError> {
+    let ctx = engine::get_today_context(pool, today).await?;
+    evaluate_blocker_tick(pool, today, now, ctx.is_buffer_off, None).await
+}
+
 pub async fn evaluate_blocker_tick(
     pool: &SqlitePool,
     today: NaiveDate,
@@ -303,6 +324,7 @@ pub async fn evaluate_blocker_tick(
     running_processes_override: Option<Vec<String>>,
 ) -> Result<BlockerStatus, AppError> {
     let today_str = engine::format_date(today);
+    let _guard = BLOCKER_LOCK.lock().await;
     let config = db::get_blocker_config(pool).await?;
     let session = db::get_session_by_date(pool, &today_str).await?;
     let has_bypass = db::has_blocker_bypass_for_date(pool, &today_str).await?;
@@ -317,35 +339,22 @@ pub async fn evaluate_blocker_tick(
 
     let mut would_block_processes = Vec::new();
     let mut blocked_actions_taken = Vec::new();
-    let mut hosts_elevation_required = false;
-    let mut hosts_block_active = false;
+
 
     let (phase, lock_active) = if session
         .as_ref()
         .is_some_and(|s| s.status == SessionStatus::Done)
     {
-        let (active, elev) = remove_hosts_block_if_present();
-        hosts_block_active = active;
-        hosts_elevation_required = elev;
         (BlockerPhase::UnlockedDone, false)
     } else if has_bypass {
-        let (active, elev) = remove_hosts_block_if_present();
-        hosts_block_active = active;
-        hosts_elevation_required = elev;
         (BlockerPhase::Bypassed, false)
     } else if is_buffer_off {
-        let (active, elev) = remove_hosts_block_if_present();
-        hosts_block_active = active;
-        hosts_elevation_required = elev;
         (BlockerPhase::OffDay, false)
     } else if session
         .as_ref()
         .is_some_and(|s| s.status == SessionStatus::Skipped)
         || !config.enabled
     {
-        let (active, elev) = remove_hosts_block_if_present();
-        hosts_block_active = active;
-        hosts_elevation_required = elev;
         (BlockerPhase::Idle, false)
     } else if let Some(ref active_session) = session {
         if now_time >= deadline_time
@@ -354,8 +363,10 @@ pub async fn evaluate_blocker_tick(
                 SessionStatus::Pending | SessionStatus::InProgress
             )
         {
-            db::set_session_deadline_triggered(pool, &today_str).await?;
-            deadline_triggered = true;
+            if !deadline_triggered {
+                db::set_session_deadline_triggered(pool, &today_str).await?;
+                deadline_triggered = true;
+            }
 
             let running = running_processes_override.unwrap_or_else(list_running_processes);
             let matched = match_blocked_processes(
@@ -370,15 +381,6 @@ pub async fn evaluate_blocker_tick(
                 for proc_name in &matched {
                     blocked_actions_taken.push(kill_process_win10(proc_name));
                 }
-                if config.hosts_block_enabled {
-                    let (active, elev) = ensure_hosts_block(&config.blocked_domains);
-                    hosts_block_active = active;
-                    hosts_elevation_required = elev;
-                } else {
-                    let (active, elev) = remove_hosts_block_if_present();
-                    hosts_block_active = active;
-                    hosts_elevation_required = elev;
-                }
             }
 
             (BlockerPhase::HardCutoff, true)
@@ -389,6 +391,14 @@ pub async fn evaluate_blocker_tick(
         }
     } else {
         (BlockerPhase::Idle, false)
+    };
+
+    let (hosts_block_active, hosts_elevation_required) = if config.dry_run {
+        (false, false)
+    } else if lock_active && config.hosts_block_enabled {
+        ensure_hosts_block(&config.blocked_domains)
+    } else {
+        remove_hosts_block_if_present()
     };
 
     Ok(BlockerStatus {
@@ -434,7 +444,6 @@ pub async fn record_emergency_bypass(
         )));
     }
 
-    db::set_session_bypass_used(pool, &today_str).await?;
     let created_at = Utc::now().to_rfc3339();
     let audit_entry = db::insert_blocker_bypass_audit(
         pool,
@@ -450,11 +459,30 @@ pub async fn record_emergency_bypass(
         .ok_or_else(|| AppError::NotFound(format!("session not found for date {today_str}")))?;
 
     let blocker_status =
-        evaluate_blocker_tick(pool, today, Local::now().time(), false, None).await?;
+        evaluate_current_day(pool, today, Local::now().time()).await?;
 
     Ok(BlockerBypassResult {
         session: updated_session,
         audit_entry,
         blocker_status,
     })
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_cleanup_preserves_other_entries_and_incomplete_markers() {
+        let original = "# local\r\n127.0.0.1 localhost\r\n\r\n";
+        let domains = vec!["example.test".to_owned()];
+        let applied = apply_hosts_marker_block(original, &domains);
+        assert_ne!(applied, original);
+        assert_eq!(apply_hosts_marker_block(&applied, &domains), applied);
+        let with_tail = format!("{applied}# unrelated\n");
+        assert_eq!(strip_hosts_marker_block(&with_tail), (format!("{original}# unrelated\n"), true));
+        let incomplete = format!("{original}{HOSTS_BLOCK_START}\n# preserve\n");
+        assert_eq!(strip_hosts_marker_block(&incomplete), (incomplete.clone(), false));
+        assert_eq!(apply_hosts_marker_block(&incomplete, &domains), incomplete);
+    }
 }
