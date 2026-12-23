@@ -345,7 +345,7 @@ describe("src/types/contract.ts parity with SQL migrations and contract doc", ()
   const phase2ContractMd = fs.readFileSync(PHASE2_CONTRACT_MD_PATH, "utf8");
   const phase3ContractMd = fs.readFileSync(PHASE3_CONTRACT_MD_PATH, "utf8");
   const sessionsSql = fs.readFileSync(SESSIONS_SQL_PATH, "utf8");
-  const settingsSql = fs.readFileSync(SETTINGS_SQL_PATH, "utf8");
+  const settingsSql = fs.readFileSync(path.join(ROOT, "src-tauri/src/weekly_defaults.sql"), "utf8");
 
   it("matches exact canonical enum values", () => {
     expect(parseUnionLiterals(contractTs, "SessionStatus")).toEqual([
@@ -397,14 +397,14 @@ describe("src/types/contract.ts parity with SQL migrations and contract doc", ()
       RE_ENTRY: 15,
     });
     expect(TERM_WINDOW).toEqual({
-      start: "2026-12-21",
+      start: "2027-01-04",
       end: "2027-03-08",
     });
     expect(phase1ContractMd).toContain(`\`${TERM_WINDOW.start}\``);
     expect(phase1ContractMd).toContain(`\`${TERM_WINDOW.end}\``);
   });
 
-  it("matches DEFAULT_WEEKLY_SCHEDULE with 002_settings.sql seeds", () => {
+  it("matches DEFAULT_WEEKLY_SCHEDULE with current desktop seeds", () => {
     const seeds = parseWeeklyScheduleSeeds(settingsSql);
     expect([...DEFAULT_WEEKLY_SCHEDULE]).toEqual(seeds);
   });

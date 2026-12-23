@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const TERM_START: &str = "2026-12-21";
+pub const TERM_START: &str = "2027-01-04";
 pub const TERM_END: &str = "2027-03-08";
 pub const EMERGENCY_BYPASS_PHRASE: &str =
     "I confirm emergency blocker bypass for today's study session";

@@ -9,11 +9,11 @@ const config = {
   device_name: "Samsung Galaxy A36",
 };
 const state: LanSyncStatePayload = {
-  date: "2026-12-21", course: "MOCK", mode: "FULL", status: "PENDING",
+  date: "2027-01-04", course: "MOCK", mode: "FULL", status: "PENDING",
   deadline_time: "18:00", soft_warning_time: "17:00", lock_active: false,
   allowlist: [], device_target: config.device_name,
   offline_fallback_policy: "enforce_last_synced_deadline_time",
-  synced_at: "2026-12-21T12:00:00Z",
+  synced_at: "2027-01-04T12:00:00Z",
 };
 
 function nativeBridge() {
@@ -45,7 +45,7 @@ it.each(["OFF_DAY", "BYPASSED", "DISABLED"] as const)("expires a cached %s exemp
     const today = evaluateEffectiveLockState(cached, state.date, "19:00", online, null);
     expect(today.reason).toBe("DESKTOP_EXEMPT");
     expect(today.locked).toBe(false);
-    const tomorrow = evaluateEffectiveLockState(cached, "2026-12-22", "19:00", online, null);
+    const tomorrow = evaluateEffectiveLockState(cached, "2027-01-05", "19:00", online, null);
     expect(tomorrow.locked).toBe(true);
   }
   expect(evaluateEffectiveLockState(state, state.date, "19:00", false, null).locked).toBe(true);
@@ -86,7 +86,7 @@ it("rejects malformed state before using it for offline evaluation", async () =>
 
 it("keeps the launcher and active inputs usable through polling, offline fallback and reconnect", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(new Date(2026, 11, 21, 17, 59, 50));
+  vi.setSystemTime(new Date(2027, 0, 4, 17, 59, 50));
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const map = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -141,4 +141,15 @@ it("keeps the launcher and active inputs usable through polling, offline fallbac
   await vi.advanceTimersByTimeAsync(40000);
   expect(element("pair-host")).toBe(host);
   expect(host.value).toBe("192.168.1.45");
+});
+
+it("recomputes rest days offline without carrying a lock into the weekend", () => {
+  const stale = { ...state, date: "2027-01-08", lock_active: true };
+  for (const day of ["2027-01-03", "2027-01-09", "2027-01-10"]) {
+    const result = evaluateEffectiveLockState(day === "2027-01-03" ? null : stale, day, "23:59", false, null);
+    expect(result.reason).toBe("SCHEDULED_REST");
+    expect(result.locked || result.soft_warning).toBe(false);
+  }
+  expect(evaluateEffectiveLockState(null, "2027-01-04", "23:59", false, null).locked).toBe(true);
+  expect(evaluateEffectiveLockState(stale, "2027-01-11", "23:59", false, null).locked).toBe(true);
 });

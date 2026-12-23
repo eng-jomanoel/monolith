@@ -38,6 +38,9 @@ export class HeaderComponent {
     const termWindow = formatTermWindow(ctx.term_start, ctx.term_end);
 
     const contextTags: string[] = [];
+    if (session.date < ctx.term_start) {
+      contextTags.push('<span class="context-tag">REST · NO DEADLINE</span>');
+    }
     if (ctx.re_entry_auto_selected) {
       contextTags.push(
         `<span class="context-tag" title="Auto-selected 15-minute re-entry mode">RE-ENTRY AUTO-SELECTED</span>`,
@@ -50,7 +53,7 @@ export class HeaderComponent {
     } else if (ctx.buffer_source_weekday !== null) {
       const sourceDay = getWeekdayShortName(ctx.buffer_source_weekday);
       contextTags.push(
-        `<span class="context-tag context-tag-cyan">BUFFER: ${escapeHtml(sourceDay.toUpperCase())}</span>`,
+        `<span class="context-tag context-tag-cyan">OPTIONAL BUFFER: ${escapeHtml(sourceDay.toUpperCase())}</span>`,
       );
     }
 

@@ -85,7 +85,7 @@ function makeState(
   overrides: Partial<LanSyncStatePayload> = {},
 ): LanSyncStatePayload {
   return {
-    date: "2026-12-21",
+    date: "2027-01-04",
     course: "MEC_SOL_II",
     mode: "FULL",
     status: "PENDING",
@@ -95,7 +95,7 @@ function makeState(
     allowlist: ["emergency_calls", "phone_sms", "alarms", "camera_timelapse"],
     device_target: "Samsung Galaxy A36",
     offline_fallback_policy: "ENFORCE_LAST_SYNCED_DEADLINE",
-    synced_at: "2026-12-21T12:00:00Z",
+    synced_at: "2027-01-04T12:00:00Z",
     ...overrides,
   };
 }
@@ -104,7 +104,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("enforces DESKTOP_LOCK_ACTIVE when lock_active is true on same day", () => {
     const result = lockEngineMod!.evaluateEffectiveLockState(
       makeState({ lock_active: true, status: "IN_PROGRESS" }),
-      "2026-12-21",
+      "2027-01-04",
       "14:30",
       true,
       null,
@@ -116,7 +116,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("unlocks with SESSION_DONE for same-day DONE status", () => {
     const result = lockEngineMod!.evaluateEffectiveLockState(
       makeState({ status: "DONE", lock_active: true }),
-      "2026-12-21",
+      "2027-01-04",
       "21:00",
       false,
       null,
@@ -128,10 +128,10 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("unlocks with LOCAL_BYPASS when localBypassDate matches today", () => {
     const result = lockEngineMod!.evaluateEffectiveLockState(
       makeState({ status: "PENDING", lock_active: true }),
-      "2026-12-21",
+      "2027-01-04",
       "20:30",
       false,
-      "2026-12-21",
+      "2027-01-04",
     );
     expect(result.locked).toBe(false);
     expect(result.reason).toBe("LOCAL_BYPASS");
@@ -140,7 +140,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("enforces OFFLINE_DEADLINE_ENFORCED when offline past deadline", () => {
     const result = lockEngineMod!.evaluateEffectiveLockState(
       makeState({ status: "PENDING", lock_active: false, deadline_time: "20:00" }),
-      "2026-12-21",
+      "2027-01-04",
       "20:05",
       false,
       null,
@@ -151,7 +151,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
 
   it("enforces zero-debt rollover across midnight and ignores prior-day DONE and bypass", () => {
     const priorDayDone = makeState({
-      date: "2026-12-21",
+      date: "2027-01-04",
       status: "DONE",
       deadline_time: "20:00",
       soft_warning_time: "19:00",
@@ -160,10 +160,10 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
 
     const morningNextDay = lockEngineMod!.evaluateEffectiveLockState(
       priorDayDone,
-      "2026-12-22",
+      "2027-01-05",
       "10:00",
       false,
-      "2026-12-21",
+      "2027-01-04",
     );
     expect(morningNextDay.locked).toBe(false);
     expect(morningNextDay.reason).toBe("UNLOCKED");
@@ -171,10 +171,10 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
 
     const nightNextDay = lockEngineMod!.evaluateEffectiveLockState(
       priorDayDone,
-      "2026-12-22",
+      "2027-01-05",
       "20:01",
       false,
-      "2026-12-21",
+      "2027-01-04",
     );
     expect(nightNextDay.locked).toBe(true);
     expect(nightNextDay.reason).toBe("OFFLINE_DEADLINE_ENFORCED");
@@ -184,7 +184,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("reports SOFT_WARNING at 19:00 when PENDING", () => {
     const result = lockEngineMod!.evaluateEffectiveLockState(
       makeState({ status: "PENDING", soft_warning_time: "19:00", deadline_time: "20:00" }),
-      "2026-12-21",
+      "2027-01-04",
       "19:00",
       true,
       null,
@@ -197,7 +197,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
   it("enforces fallback 20:00 deadline and 19:00 soft warning when cachedState is null", () => {
     const warning = lockEngineMod!.evaluateEffectiveLockState(
       null,
-      "2026-12-21",
+      "2027-01-04",
       "19:00",
       false,
       null,
@@ -208,7 +208,7 @@ describe.skipIf(!hasLockEngine)("lockEngine", () => {
 
     const locked = lockEngineMod!.evaluateEffectiveLockState(
       null,
-      "2026-12-21",
+      "2027-01-04",
       "20:00",
       false,
       null,

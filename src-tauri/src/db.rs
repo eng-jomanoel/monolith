@@ -49,11 +49,11 @@ pub async fn init_pool(db_path: &Path) -> Result<SqlitePool, AppError> {
     Ok(pool)
 }
 
-/// Applies the idempotent DDL from migrations 001, 002, 003, and 004 directly
+/// Seed missing weekdays before the SQL plugin replays its immutable historical migration
 /// without touching `_sqlx_migrations`, so tauri-plugin-sql's migrator runs cleanly too.
 pub async fn apply_schema(pool: &SqlitePool) -> Result<(), AppError> {
     execute_sql_script(pool, MIGRATION_001_SQL).await?;
-    execute_sql_script(pool, MIGRATION_002_SQL).await?;
+    execute_sql_script(pool, include_str!("weekly_defaults.sql")).await?;
     execute_sql_script(pool, MIGRATION_003_SQL).await?;
     execute_sql_script(pool, MIGRATION_004_SQL).await?;
     Ok(())

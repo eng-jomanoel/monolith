@@ -141,6 +141,18 @@ export function evaluateEffectiveLockState(
     };
   }
 
+  // A dated desktop exemption expires at midnight. Re-evaluate the local
+  // calendar even when Wi-Fi is unavailable, after honoring same-day sync.
+  const weekday = new Date(nowDate + "T00:00:00Z").getUTCDay();
+  if (nowDate < "2027-01-04" || (nowDate <= "2027-03-08" && (weekday === 0 || weekday === 6))) {
+    return {
+      locked: false, soft_warning: false, reason: "SCHEDULED_REST",
+      effective_status: effectiveStatus, effective_date: nowDate,
+      deadline_time: deadlineTime, soft_warning_time: softWarningTime,
+      allowlist, is_online: isOnline, rollover_reset: rolloverReset,
+    };
+  }
+
   if (safeNowHHMM >= deadlineTime) {
     return {
       locked: true,

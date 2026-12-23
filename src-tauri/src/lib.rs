@@ -57,8 +57,7 @@ pub fn run() {
         .build();
 
     tauri::Builder::default()
-        .plugin(sql_plugin)
-        .setup(|app| {
+        .setup(move |app| {
             let config_dir = app.path().app_config_dir()?;
             std::fs::create_dir_all(&config_dir)?;
             let db_path = config_dir.join("study_tracker.db");
@@ -69,6 +68,8 @@ pub fn run() {
             let pool = tauri::async_runtime::block_on(db::init_pool(&db_path))
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)?;
 
+            // Preloading SQL first would seed new databases with the legacy Tuesday.
+            app.handle().plugin(sql_plugin)?;
             let state = AppState::new(pool, app_data_dir);
             tauri::async_runtime::block_on(state.start_monitor())?;
             app.manage(state);
